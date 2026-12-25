@@ -1,5 +1,7 @@
 package com.example.callguard
 
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.net.Uri
 import android.view.LayoutInflater
 import android.view.View
@@ -55,12 +57,22 @@ class FavoritesAdapter(
             itemView.setOnClickListener { onContactClick(item.phoneNumber) }
         }
 
+        private val avatarTints = intArrayOf(
+            Color.parseColor("#D5E2F5"), // soft primary blue
+            Color.parseColor("#EDE0D4"), // warm sand
+            Color.parseColor("#D8E6F2"), // pale sky
+            Color.parseColor("#D7EBDF"), // soft mint
+            Color.parseColor("#E8DEF0"), // soft lavender
+        )
+
         private fun showInitials(name: String) {
             ivFavAvatar.visibility = View.GONE
             tvFavInitials.visibility = View.VISIBLE
             tvFavInitials.clipToOutline = true
             val initial = name.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
             tvFavInitials.text = initial
+            val index = (name.hashCode() and Int.MAX_VALUE) % avatarTints.size
+            tvFavInitials.backgroundTintList = ColorStateList.valueOf(avatarTints[index])
         }
     }
 }

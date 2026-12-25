@@ -2,56 +2,134 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0D1117"
+    android:background="@color/cg_background"
     android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:paddingBottom="24dp">
 
         <!-- Top Header -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="56dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingBottom="12dp">
+            android:paddingHorizontal="8dp">
 
             <ImageButton
                 android:id="@+id/btnBack"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_dialpad_key"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Back"
-                android:src="@drawable/ic_call_incoming"
-                android:rotation="45" />
+                android:src="@drawable/ic_arrow_back" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
+                android:layout_marginStart="8dp"
+                android:fontFamily="sans-serif-medium"
                 android:text="Settings"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/cg_text_primary"
                 android:textSize="22sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Card 1: Initial Call Duration Limit -->
+        <!-- Section 0: CallGuard Protection Controls -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:paddingHorizontal="16dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="16dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="CallGuard Protection"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvProtectionSubtitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Enable automatic call duration checks and disconnect"
+                        android:textColor="@color/cg_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swProtectionEnabled"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:theme="@style/CallGuard.Switch" />
+            </LinearLayout>
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Emergency calls are always excluded from protection."
+                android:textColor="@color/cg_text_secondary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnFullScreenPermission"
+                android:layout_width="match_parent"
+                android:layout_height="38dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_preset_chip"
+                android:fontFamily="sans-serif-medium"
+                android:stateListAnimator="@null"
+                android:text="Enable full-screen presence alerts"
+                android:textAllCaps="false"
+                android:textColor="@color/cg_primary"
+                android:textSize="12sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Divider -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginHorizontal="16dp"
+            android:background="@color/cg_border" />
+
+        <!-- Section 1: Call Duration Limit -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="20dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
                 android:text="Call Duration Limit"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/cg_text_primary"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -59,15 +137,15 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Calls exceeding this limit will trigger presence confirmation. Maximum allowed limit is 3 hours."
-                android:textColor="#8B949E"
-                android:textSize="12sp" />
+                android:text="Confirm presence after this duration. Max 3 hours."
+                android:textColor="@color/cg_text_secondary"
+                android:textSize="13sp" />
 
             <!-- Custom Input Row -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="14dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -75,24 +153,27 @@
                     android:id="@+id/etLimitValue"
                     android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
+                    android:layout_weight="1.3"
+                    android:background="@drawable/bg_input_field"
+                    android:fontFamily="sans-serif-medium"
                     android:hint="Enter limit"
                     android:importantForAutofill="no"
                     android:inputType="number"
-                    android:paddingHorizontal="16dp"
-                    android:textColor="#FFFFFF"
-                    android:textColorHint="#6E7681"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
+                    android:paddingHorizontal="14dp"
+                    android:textColor="@color/cg_text_primary"
+                    android:textColorHint="@color/cg_text_secondary"
+                    android:textSize="16sp" />
 
                 <Spinner
                     android:id="@+id/spnLimitUnit"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:background="@drawable/bg_chip"
-                    android:paddingHorizontal="12dp" />
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_dropdown_field"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="32dp"
+                    android:popupBackground="@drawable/bg_card" />
             </LinearLayout>
 
             <!-- Warning Error TextView -->
@@ -100,9 +181,9 @@
                 android:id="@+id/tvLimitError"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="⚠️ Error: Duration limit cannot exceed 3 hours!"
-                android:textColor="#F85149"
+                android:layout_marginTop="8dp"
+                android:text="⚠️ Limit cannot exceed 3 hours (180 minutes)!"
+                android:textColor="@color/cg_missed_call"
                 android:textSize="12sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
@@ -111,15 +192,15 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="Quick Presets:"
-                android:textColor="#8B949E"
+                android:layout_marginTop="14dp"
+                android:text="Quick presets:"
+                android:textColor="@color/cg_text_secondary"
                 android:textSize="12sp" />
 
             <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="8dp"
                 android:scrollbars="none">
 
                 <LinearLayout
@@ -131,81 +212,131 @@
                         android:id="@+id/btnPresetLimit30s"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
-                        android:text="30s (Test)"
-                        android:textSize="11sp" />
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
+                        android:text="30s test"
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetLimit1m"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="1 min"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetLimit5m"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="5 min"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetLimit15m"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="15 min"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetLimit30m"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="30 min"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetLimit1h"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="1 hr"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetLimit3h"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:backgroundTint="#21262D"
-                        android:text="3 hr (Max)"
-                        android:textSize="11sp" />
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
+                        android:text="3 hr"
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
                 </LinearLayout>
             </HorizontalScrollView>
         </LinearLayout>
 
-        <!-- Card 2: Snooze Limit -->
+        <!-- Divider -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginHorizontal="16dp"
+            android:background="@color/cg_border" />
+
+        <!-- Section 2: Snooze Duration -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:paddingHorizontal="16dp"
+            android:paddingTop="20dp"
+            android:paddingBottom="20dp">
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
                 android:text="Snooze Duration"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/cg_text_primary"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -213,14 +344,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Time added to call each time you tap 'I'm Here' before asking again."
-                android:textColor="#8B949E"
-                android:textSize="12sp" />
+                android:text="Time added when you tap I'm Here."
+                android:textColor="@color/cg_text_secondary"
+                android:textSize="13sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="14dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -228,39 +359,53 @@
                     android:id="@+id/etSnoozeValue"
                     android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
+                    android:layout_weight="1.3"
+                    android:background="@drawable/bg_input_field"
+                    android:fontFamily="sans-serif-medium"
                     android:hint="Enter snooze"
                     android:importantForAutofill="no"
                     android:inputType="number"
-                    android:paddingHorizontal="16dp"
-                    android:textColor="#FFFFFF"
-                    android:textColorHint="#6E7681"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
+                    android:paddingHorizontal="14dp"
+                    android:textColor="@color/cg_text_primary"
+                    android:textColorHint="@color/cg_text_secondary"
+                    android:textSize="16sp" />
 
                 <Spinner
                     android:id="@+id/spnSnoozeUnit"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:background="@drawable/bg_chip"
-                    android:paddingHorizontal="12dp" />
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_dropdown_field"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="32dp"
+                    android:popupBackground="@drawable/bg_card" />
             </LinearLayout>
+
+            <!-- Snooze Validation Error -->
+            <TextView
+                android:id="@+id/tvSnoozeError"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/cg_missed_call"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <!-- Quick Presets -->
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="Quick Presets:"
-                android:textColor="#8B949E"
+                android:layout_marginTop="14dp"
+                android:text="Quick presets:"
+                android:textColor="@color/cg_text_secondary"
                 android:textSize="12sp" />
 
             <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="8dp"
                 android:scrollbars="none">
 
                 <LinearLayout
@@ -272,63 +417,101 @@
                         android:id="@+id/btnPresetSnooze30s"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
-                        android:text="30s (Test)"
-                        android:textSize="11sp" />
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
+                        android:text="30s test"
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetSnooze1m"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="1 min"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetSnooze2m"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="2 min"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetSnooze5m"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:layout_marginEnd="6dp"
-                        android:backgroundTint="#21262D"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="5 min"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/btnPresetSnooze10m"
                         android:layout_width="wrap_content"
                         android:layout_height="36dp"
-                        android:backgroundTint="#21262D"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:stateListAnimator="@null"
                         android:text="10 min"
-                        android:textSize="11sp" />
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="12sp" />
                 </LinearLayout>
             </HorizontalScrollView>
         </LinearLayout>
 
-        <!-- Card 3: Additional Preferences -->
+        <!-- Divider -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginHorizontal="16dp"
+            android:background="@color/cg_border" />
+
+        <!-- Section 3: Alert & Confirmation -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:paddingHorizontal="16dp"
+            android:paddingTop="20dp"
+            android:paddingBottom="16dp">
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
                 android:text="Alert &amp; Confirmation"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/cg_text_primary"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -337,62 +520,79 @@
                 android:id="@+id/tvWaitWindowLabel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="4dp"
                 android:text="Wait window before auto-disconnect: 30s"
-                android:textColor="#8B949E"
-                android:textSize="12sp" />
+                android:textColor="@color/cg_text_secondary"
+                android:textSize="13sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="12dp"
+                android:baselineAligned="false"
                 android:orientation="horizontal">
 
                 <Button
                     android:id="@+id/btnWindow15s"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginEnd="4dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="6dp"
                     android:layout_weight="1"
-                    android:backgroundTint="#21262D"
+                    android:background="@drawable/bg_preset_chip"
+                    android:fontFamily="sans-serif-medium"
+                    android:stateListAnimator="@null"
                     android:text="15s"
-                    android:textSize="11sp" />
+                    android:textAllCaps="false"
+                    android:textColor="@color/cg_text_primary"
+                    android:textSize="13sp" />
 
                 <Button
                     android:id="@+id/btnWindow30s"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginEnd="4dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="6dp"
                     android:layout_weight="1"
-                    android:backgroundTint="#21262D"
+                    android:background="@drawable/bg_preset_chip"
+                    android:fontFamily="sans-serif-medium"
+                    android:stateListAnimator="@null"
                     android:text="30s"
-                    android:textSize="11sp" />
+                    android:textAllCaps="false"
+                    android:textColor="@color/cg_text_primary"
+                    android:textSize="13sp" />
 
                 <Button
                     android:id="@+id/btnWindow45s"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginEnd="4dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="6dp"
                     android:layout_weight="1"
-                    android:backgroundTint="#21262D"
+                    android:background="@drawable/bg_preset_chip"
+                    android:fontFamily="sans-serif-medium"
+                    android:stateListAnimator="@null"
                     android:text="45s"
-                    android:textSize="11sp" />
+                    android:textAllCaps="false"
+                    android:textColor="@color/cg_text_primary"
+                    android:textSize="13sp" />
 
                 <Button
                     android:id="@+id/btnWindow60s"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
+                    android:layout_height="38dp"
                     android:layout_weight="1"
-                    android:backgroundTint="#21262D"
+                    android:background="@drawable/bg_preset_chip"
+                    android:fontFamily="sans-serif-medium"
+                    android:stateListAnimator="@null"
                     android:text="60s"
-                    android:textSize="11sp" />
+                    android:textAllCaps="false"
+                    android:textColor="@color/cg_text_primary"
+                    android:textSize="13sp" />
             </LinearLayout>
 
             <!-- Vibration Toggle -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="20dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -401,25 +601,117 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="Vibrate on presence alert"
-                    android:textColor="#FFFFFF"
+                    android:textColor="@color/cg_text_primary"
                     android:textSize="14sp" />
 
                 <androidx.appcompat.widget.SwitchCompat
                     android:id="@+id/swVibration"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" />
+                    android:layout_height="wrap_content"
+                    android:theme="@style/CallGuard.Switch" />
             </LinearLayout>
+        </LinearLayout>
+
+        <!-- Divider -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginHorizontal="16dp"
+            android:background="@color/cg_border" />
+
+        <!-- Section 4: Excluded Contacts -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingTop="20dp"
+            android:paddingBottom="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:text="Excluded Numbers"
+                android:textColor="@color/cg_text_primary"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Calls with these numbers will never be auto-disconnected."
+                android:textColor="@color/cg_text_secondary"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etExcludeNumber"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_input_field"
+                    android:hint="Enter phone number"
+                    android:importantForAutofill="no"
+                    android:inputType="phone"
+                    android:paddingHorizontal="12dp"
+                    android:textColor="@color/cg_text_primary"
+                    android:textColorHint="@color/cg_text_secondary"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnAddExcluded"
+                    android:layout_width="wrap_content"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_preset_chip"
+                    android:fontFamily="sans-serif-medium"
+                    android:paddingHorizontal="16dp"
+                    android:stateListAnimator="@null"
+                    android:text="Add"
+                    android:textAllCaps="false"
+                    android:textColor="@color/cg_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/layoutExcludedList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="vertical" />
+
+            <TextView
+                android:id="@+id/tvNoExcluded"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="No excluded numbers yet."
+                android:textColor="@color/cg_text_secondary"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- Save Button -->
         <Button
             android:id="@+id/btnSave"
             android:layout_width="match_parent"
-            android:layout_height="52dp"
-            android:layout_marginTop="20dp"
-            android:backgroundTint="#2E7D32"
-            android:text="Save Settings"
-            android:textColor="#FFFFFF"
+            android:layout_height="50dp"
+            android:layout_marginHorizontal="16dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_button_primary"
+            android:fontFamily="sans-serif-medium"
+            android:stateListAnimator="@null"
+            android:text="Save settings"
+            android:textAllCaps="false"
+            android:textColor="@color/cg_on_primary"
             android:textSize="16sp"
             android:textStyle="bold" />
 

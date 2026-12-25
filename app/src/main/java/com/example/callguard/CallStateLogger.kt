@@ -32,9 +32,10 @@ object CallStateNames {
 }
 
 /**
- * Logs call state transitions, disconnect attempts and results.
- * Keeps an in-memory ring buffer so the POC screen can show / export it.
- * Phone numbers are intentionally never logged.
+ * Logs call state transitions, disconnect attempts, and protection decisions.
+ * Phone numbers and phone-like sequences are masked BEFORE writing to Logcat or memory.
+ * Verbose debug logs are gated behind BuildConfig.DEBUG.
+ * DTMF digits and contact names must never be passed to this logger.
  */
 object CallStateLogger {
     private const val TAG = "CallGuardPOC"
@@ -44,14 +45,24 @@ object CallStateLogger {
     private val _lines = MutableStateFlow<List<String>>(emptyList())
     val lines: StateFlow<List<String>> = _lines.asStateFlow()
 
+    /** Logs an operational event; redacts any phone-like numbers before storage or output. */
     @Synchronized
     fun log(tag: String, message: String) {
-        val line = "${formatter.format(Date())} [$tag] $message"
-        Log.i(TAG, line)
+        val safeMessage = PiiMasker.redactNumbers(message)
+        val line = "${formatter.format(Date())} [$tag] $safeMessage"
+        if (BuildConfig.DEBUG) {
+            Log.i(TAG, line)
+        }
         _lines.value = (_lines.value + line).takeLast(MAX_LINES)
     }
 
-    fun asText(): String = _lines.value.joinToString("\n")
+    /** Logs a verbose diagnostic message only in debug builds. */
+    fun debug(tag: String, message: String) {
+        if (!BuildConfig.DEBUG) return
+        log(tag, message)
+    }
+
+    fun asText(): String = _lines.value.joinToString("\n") { PiiMasker.redactNumbers(it) }
 
     @Synchronized
     fun clear() {

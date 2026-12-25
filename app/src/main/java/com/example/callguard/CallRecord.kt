@@ -2,14 +2,42 @@ package com.example.callguard
 
 import java.util.UUID
 
+/** Explicit reason describing how/why a call terminated. */
+enum class TerminationReason {
+    USER_ENDED,
+    REMOTE_ENDED,
+    PRESENCE_TIMEOUT,
+    REJECTED,
+    MISSED,
+    CONNECTION_FAILED,
+    UNKNOWN,
+}
+
+/** Explicit call classification for call history and UI rendering. */
+enum class CallType {
+    INCOMING,
+    OUTGOING,
+    MISSED,
+    REJECTED,
+    UNKNOWN,
+}
+
 /**
- * Historical record of a cellular call handled by CallGuard.
+ * Historical record of a cellular call persisted in Room.
  */
 data class CallRecord(
-    val id: String = UUID.randomUUID().toString(),
+    val callId: String = UUID.randomUUID().toString(),
     val phoneNumber: String,
-    val direction: Int, // Call.Details.DIRECTION_INCOMING, DIRECTION_OUTGOING, or DIRECTION_UNKNOWN
-    val timestampMs: Long = System.currentTimeMillis(),
+    val callType: CallType = CallType.UNKNOWN,
+    val startTimestamp: Long = System.currentTimeMillis(),
+    val connectedTimestamp: Long? = null,
+    val endTimestamp: Long = System.currentTimeMillis(),
     val durationSeconds: Long = 0L,
-    val autoDisconnected: Boolean = false,
-)
+    val terminationReason: TerminationReason = TerminationReason.UNKNOWN,
+    val simAccount: String? = null,
+    val snoozeCount: Int = 0,
+    val protectionEnabled: Boolean = true,
+) {
+    val autoDisconnected: Boolean
+        get() = terminationReason == TerminationReason.PRESENCE_TIMEOUT
+}

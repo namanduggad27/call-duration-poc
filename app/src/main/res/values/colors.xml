@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Core Palette -->
+    <color name="cg_background">#F3F4F6</color>
+    <color name="cg_surface">#FFFFFF</color>
+    <color name="cg_surface_secondary">#E5E7EB</color>
+    <color name="cg_border">#CBD0D6</color>
+
+    <color name="cg_primary">#28649A</color>
+    <color name="cg_primary_light">#D5E2F5</color>
+
+    <color name="cg_text_primary">#181B22</color>
+    <color name="cg_text_secondary">#555B65</color>
+
+    <color name="cg_incoming_call">#16A34A</color>
+    <color name="cg_outgoing_call">#2563EB</color>
+    <color name="cg_missed_call">#DC2626</color>
+
+    <!-- Supporting Light Theme Tones -->
+    <color name="cg_on_primary">#FFFFFF</color>
+    <color name="cg_warning_bg">#FEF2F2</color>
+    <color name="cg_scrim_start">#E6F3F4F6</color>
+    <color name="cg_scrim_center">#B3F3F4F6</color>
+    <color name="cg_scrim_end">#F5F3F4F6</color>
+    <color name="cg_overlay_bg">#FAF3F4F6</color>
+</resources>

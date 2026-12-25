@@ -4,13 +4,20 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.telecom.Call
+import android.telecom.DisconnectCause
+import android.telecom.PhoneAccountHandle
 import android.telecom.VideoProfile
+import android.telephony.PhoneNumberUtils
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** How long we wait for Telecom to confirm a requested disconnect before calling it a FAIL. */
+/** How long we wait for Telecom to confirm a requested disconnect before marking failure. */
 const val DISCONNECT_TIMEOUT_MS = 5_000L
+
+/** Minimum gap between automated/repeated disconnect requests on the same call. */
+const val DISCONNECT_RETRY_COOLDOWN_MS = 5_000L
 
 enum class DisconnectOutcome { PENDING, TELECOM_CONFIRMED, NO_CONFIRMATION }
 
@@ -21,15 +28,26 @@ enum class SessionState {
     RINGING,
     CONNECTING,
     ACTIVE,
+    HOLDING,
     WAITING_FOR_CONFIRMATION,
     SNOOZED,
     DISCONNECTING,
     DISCONNECTED,
 }
 
+enum class SnoozeResult {
+    ACCEPTED,
+    CALL_NOT_FOUND,
+    SESSION_MISMATCH,
+    CONFIRMATION_MISMATCH,
+    ALREADY_PROCESSED,
+    CALL_NOT_ACTIVE,
+    NOT_WAITING_FOR_CONFIRMATION,
+    DEADLINE_EXPIRED,
+}
+
 /**
- * One manual "Disconnect Test Call" attempt.
- * [remoteConfirmed] is the human check: did the OTHER phone really lose the call?
+ * One manual "Disconnect Test Call" attempt (POC verification drawer).
  */
 data class TestRecord(
     val callId: Int,
@@ -41,7 +59,96 @@ data class TestRecord(
     val remoteConfirmed: Boolean? = null,
 )
 
-/** Pure decision logic (unit-tested). */
+/**
+ * Independent per-call duration monitoring session.
+ * All timestamps are monotonic SystemClock.elapsedRealtime() milliseconds.
+ */
+data class CallSession(
+    val sessionId: String = UUID.randomUUID().toString(),
+    val callId: String = "",
+    val startedAt: Long = 0L,
+    val nextCheckAt: Long? = null,
+    val confirmationDeadline: Long? = null,
+    val snoozeCount: Int = 0,
+    val protectionEnabled: Boolean = true,
+    val terminationReason: TerminationReason? = null,
+    // Supporting runtime fields for serialized state & UI rendering:
+    val state: SessionState = SessionState.IDLE,
+    val confirmationId: String? = null,
+    val confirmationProcessed: Boolean = false,
+    val remainingMsWhilePaused: Long? = null,
+    val confirmationRemainingSeconds: Int = 0,
+    val secondsUntilNextCheck: Int = 0,
+    val pendingTerminationReason: TerminationReason? = null,
+    val disconnectAttemptInFlight: Boolean = false,
+    val lastDisconnectAttemptMs: Long = 0L,
+    val disconnectFailedMessage: String? = null,
+    val alertSuppressedNoSurface: Boolean = false,
+    val isEmergency: Boolean = false,
+)
+
+data class PhoneAccountOption(
+    val handle: PhoneAccountHandle,
+    val label: String,
+    val subText: String?,
+    val isAvailable: Boolean,
+)
+
+/** UI-facing immutable view of a tracked call and its own session. */
+data class CallView(
+    val id: Int,
+    val callIdKey: String,
+    val state: Int,
+    val direction: Int,
+    val activeSinceElapsedMs: Long?,
+    val phoneNumber: String? = null,
+    val session: CallSession = CallSession(),
+    val isEmergency: Boolean = false,
+    val simAccountLabel: String? = null,
+    val perCallProtectionDisabled: Boolean = false,
+)
+
+data class StoreState(
+    val calls: List<CallView> = emptyList(),
+    val records: List<TestRecord> = emptyList(),
+    val roleLost: Boolean = false,
+    val pendingAccountCallId: Int? = null,
+    val availableAccounts: List<PhoneAccountOption> = emptyList(),
+    val isCallUiVisible: Boolean = false,
+    val canPostPresenceAlert: Boolean = true,
+) {
+    /** The primary call shown in CallActivity: ACTIVE first, then SELECT_PHONE_ACCOUNT, RINGING, DIALING, HOLDING. */
+    val primary: CallView?
+        get() = PRIORITY.firstNotNullOfOrNull { s -> calls.firstOrNull { it.state == s } } ?: calls.firstOrNull()
+
+    /** Primary call's session (convenience accessor for single-call UI views). */
+    val session: CallSession
+        get() = primary?.session ?: CallSession()
+
+    /** Secondary call (e.g., held or waiting incoming call) when multiple calls exist. */
+    val secondary: CallView?
+        get() {
+            val p = primary ?: return null
+            return calls.firstOrNull { it.id != p.id }
+        }
+
+    val hasAnyWaitingAlert: Boolean
+        get() = calls.any { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }
+
+    private companion object {
+        val PRIORITY = listOf(
+            Call.STATE_ACTIVE,
+            Call.STATE_SELECT_PHONE_ACCOUNT,
+            Call.STATE_RINGING,
+            Call.STATE_DIALING,
+            Call.STATE_CONNECTING,
+            Call.STATE_HOLDING,
+        )
+    }
+}
+
+// ---- Pure Decision Logic (unit-tested) ----------------------------------------------------
+
 fun evaluateDisconnect(
     requestedAtMs: Long,
     endedAtMs: Long?,
@@ -62,7 +169,6 @@ fun evaluateDisconnect(
     }
 }
 
-/** PASS only when Telecom confirmed AND a human confirmed the remote side really dropped. */
 fun verdictOf(record: TestRecord): Verdict = when {
     record.outcome == DisconnectOutcome.NO_CONFIRMATION -> Verdict.FAIL
     record.remoteConfirmed == false -> Verdict.FAIL
@@ -70,7 +176,6 @@ fun verdictOf(record: TestRecord): Verdict = when {
     else -> Verdict.PENDING
 }
 
-/** Falls back to the initial state when Telecom reports an unknown direction. */
 fun inferDirection(reported: Int, initialState: Int): Int = when {
     reported == Call.Details.DIRECTION_INCOMING || reported == Call.Details.DIRECTION_OUTGOING -> reported
     initialState == Call.STATE_RINGING -> Call.Details.DIRECTION_INCOMING
@@ -80,71 +185,258 @@ fun inferDirection(reported: Int, initialState: Int): Int = when {
     else -> Call.Details.DIRECTION_UNKNOWN
 }
 
-/** UI-facing immutable view of a tracked call. */
-data class CallView(
-    val id: Int,
-    val state: Int,
-    val direction: Int,
-    val activeSinceElapsedMs: Long?,
-    val phoneNumber: String? = null,
+/**
+ * Validates all 6 safety invariants before accepting a presence confirmation.
+ */
+fun validateAndSnooze(
+    entryState: Int,
+    session: CallSession,
+    requestedSessionId: String?,
+    requestedConfirmationId: String?,
+    nowElapsedMs: Long,
+    snoozeDurationSeconds: Long,
+): Pair<SnoozeResult, CallSession> {
+    if (requestedSessionId != null && requestedSessionId != session.sessionId) {
+        return SnoozeResult.SESSION_MISMATCH to session
+    }
+    if (entryState != Call.STATE_ACTIVE) {
+        return SnoozeResult.CALL_NOT_ACTIVE to session
+    }
+    if (session.state != SessionState.WAITING_FOR_CONFIRMATION) {
+        return SnoozeResult.NOT_WAITING_FOR_CONFIRMATION to session
+    }
+    if (session.confirmationProcessed) {
+        return SnoozeResult.ALREADY_PROCESSED to session
+    }
+    if (session.confirmationId == null ||
+        (requestedConfirmationId != null && requestedConfirmationId != session.confirmationId)
+    ) {
+        return SnoozeResult.CONFIRMATION_MISMATCH to session
+    }
+    val deadline = session.confirmationDeadline
+    if (deadline == null || nowElapsedMs >= deadline) {
+        return SnoozeResult.DEADLINE_EXPIRED to session
+    }
+
+    val nextCheck = nowElapsedMs + (snoozeDurationSeconds * 1000L)
+    val updated = session.copy(
+        state = SessionState.SNOOZED,
+        nextCheckAt = nextCheck,
+        confirmationDeadline = null,
+        confirmationId = null,
+        confirmationProcessed = true,
+        snoozeCount = session.snoozeCount + 1,
+        confirmationRemainingSeconds = 0,
+        secondsUntilNextCheck = snoozeDurationSeconds.toInt(),
+        remainingMsWhilePaused = null,
+        alertSuppressedNoSurface = false,
+    )
+    return SnoozeResult.ACCEPTED to updated
+}
+
+data class TimerTickEffect(
+    val updatedSession: CallSession,
+    val shouldStartVibration: Boolean = false,
+    val shouldStopVibration: Boolean = false,
+    val shouldAutoDisconnect: Boolean = false,
+    val logEvent: String? = null,
 )
 
-data class CallSessionInfo(
-    val state: SessionState = SessionState.IDLE,
-    val initialLimitAtElapsedMs: Long? = null,
-    val nextThresholdElapsedMs: Long? = null,
-    val confirmationDeadlineElapsedMs: Long? = null,
-    val snoozeCount: Int = 0,
-    val confirmationRemainingSeconds: Int = 0,
-    val secondsUntilNextCheck: Int = 0,
-)
-
-data class StoreState(
-    val calls: List<CallView> = emptyList(),
-    val records: List<TestRecord> = emptyList(),
-    val session: CallSessionInfo = CallSessionInfo(),
-) {
-    /** The call the test screen acts on: ACTIVE first, then ringing, dialing, holding. */
-    val primary: CallView?
-        get() = PRIORITY.firstNotNullOfOrNull { s -> calls.firstOrNull { it.state == s } } ?: calls.firstOrNull()
-
-    private companion object {
-        val PRIORITY = listOf(
-            Call.STATE_ACTIVE,
-            Call.STATE_RINGING,
-            Call.STATE_DIALING,
-            Call.STATE_CONNECTING,
-            Call.STATE_HOLDING,
+/**
+ * Pure per-call timer transition logic.
+ * - Uses monotonic elapsedRealtime timestamps.
+ * - Sleep-safe: if execution resumes well past a missed deadline, grants a fresh confirmation window.
+ * - Fail-safe: never auto-disconnects when no alert surface is available.
+ */
+fun evaluateSessionTick(
+    entryState: Int,
+    session: CallSession,
+    nowElapsedMs: Long,
+    confirmationWindowSeconds: Long,
+    canPresentAlert: Boolean,
+    isExempt: Boolean,
+    confirmationIdFactory: () -> String = { UUID.randomUUID().toString() },
+): TimerTickEffect {
+    if (entryState != Call.STATE_ACTIVE) {
+        return TimerTickEffect(updatedSession = session)
+    }
+    if (isExempt || !session.protectionEnabled) {
+        val cleared = session.copy(
+            nextCheckAt = null,
+            confirmationDeadline = null,
+            confirmationId = null,
+            confirmationRemainingSeconds = 0,
+            secondsUntilNextCheck = 0,
+            alertSuppressedNoSurface = false,
+            state = if (session.state == SessionState.WAITING_FOR_CONFIRMATION) SessionState.ACTIVE else session.state,
         )
+        return TimerTickEffect(
+            updatedSession = cleared,
+            shouldStopVibration = session.state == SessionState.WAITING_FOR_CONFIRMATION,
+        )
+    }
+
+    val windowMs = confirmationWindowSeconds * 1000L
+    return when (session.state) {
+        SessionState.ACTIVE, SessionState.SNOOZED -> {
+            val threshold = session.nextCheckAt ?: return TimerTickEffect(session)
+            if (nowElapsedMs >= threshold) {
+                val newConfId = confirmationIdFactory()
+                val newDeadline = nowElapsedMs + windowMs
+                val sleptPast = nowElapsedMs > threshold + windowMs
+                val updated = session.copy(
+                    state = SessionState.WAITING_FOR_CONFIRMATION,
+                    confirmationId = newConfId,
+                    confirmationProcessed = false,
+                    confirmationDeadline = newDeadline,
+                    confirmationRemainingSeconds = confirmationWindowSeconds.toInt(),
+                    secondsUntilNextCheck = 0,
+                    alertSuppressedNoSurface = !canPresentAlert,
+                )
+                val msg = if (sleptPast) {
+                    "Device resumed after delayed timer; granting fresh confirmation window (${confirmationWindowSeconds}s)"
+                } else {
+                    "Call duration limit reached; requesting presence confirmation (${confirmationWindowSeconds}s)"
+                }
+                TimerTickEffect(
+                    updatedSession = updated,
+                    shouldStartVibration = canPresentAlert,
+                    logEvent = msg,
+                )
+            } else {
+                val secs = ((threshold - nowElapsedMs) / 1000L).coerceAtLeast(0L).toInt()
+                TimerTickEffect(session.copy(secondsUntilNextCheck = secs))
+            }
+        }
+        SessionState.WAITING_FOR_CONFIRMATION -> {
+            val deadline = session.confirmationDeadline ?: return TimerTickEffect(session)
+            if (nowElapsedMs >= deadline) {
+                // Fail-safe: DO NOT disconnect if user had no available alert surface.
+                if (!canPresentAlert || session.alertSuppressedNoSurface) {
+                    return TimerTickEffect(
+                        updatedSession = session.copy(
+                            confirmationRemainingSeconds = 0,
+                            alertSuppressedNoSurface = true,
+                        ),
+                        shouldStopVibration = true,
+                        logEvent = "Auto-disconnect suppressed: no available confirmation alert surface",
+                    )
+                }
+                // Sleep-safe: if deadline was missed by > windowMs, grant a fresh window instead of instant kill.
+                if (nowElapsedMs > deadline + windowMs) {
+                    val freshDeadline = nowElapsedMs + windowMs
+                    return TimerTickEffect(
+                        updatedSession = session.copy(
+                            confirmationId = confirmationIdFactory(),
+                            confirmationProcessed = false,
+                            confirmationDeadline = freshDeadline,
+                            confirmationRemainingSeconds = confirmationWindowSeconds.toInt(),
+                            alertSuppressedNoSurface = false,
+                        ),
+                        shouldStartVibration = true,
+                        logEvent = "Missed confirmation deadline during sleep; granting fresh window (${confirmationWindowSeconds}s)",
+                    )
+                }
+                val disconnecting = session.copy(
+                    state = SessionState.DISCONNECTING,
+                    confirmationRemainingSeconds = 0,
+                    confirmationId = null,
+                    pendingTerminationReason = TerminationReason.PRESENCE_TIMEOUT,
+                )
+                TimerTickEffect(
+                    updatedSession = disconnecting,
+                    shouldStopVibration = true,
+                    shouldAutoDisconnect = true,
+                    logEvent = "Presence confirmation timed out; requesting disconnect",
+                )
+            } else {
+                val remain = ((deadline - nowElapsedMs) / 1000L).coerceAtLeast(0L).toInt()
+                TimerTickEffect(session.copy(confirmationRemainingSeconds = remain))
+            }
+        }
+        else -> TimerTickEffect(session)
     }
 }
 
+fun resolveFinalTerminationReason(
+    pendingReason: TerminationReason?,
+    telecomDisconnectCode: Int?,
+    direction: Int,
+    hadBeenActive: Boolean,
+): TerminationReason {
+    if (pendingReason != null) return pendingReason
+    return when (telecomDisconnectCode) {
+        DisconnectCause.LOCAL -> TerminationReason.USER_ENDED
+        DisconnectCause.REMOTE -> TerminationReason.REMOTE_ENDED
+        DisconnectCause.REJECTED -> TerminationReason.REJECTED
+        DisconnectCause.MISSED -> TerminationReason.MISSED
+        DisconnectCause.ERROR,
+        DisconnectCause.BUSY,
+        DisconnectCause.RESTRICTED,
+        DisconnectCause.CONNECTION_MANAGER_NOT_SUPPORTED,
+        -> TerminationReason.CONNECTION_FAILED
+        else -> when {
+            direction == Call.Details.DIRECTION_INCOMING && !hadBeenActive -> TerminationReason.MISSED
+            else -> TerminationReason.UNKNOWN
+        }
+    }
+}
+
+fun resolveCallType(
+    direction: Int,
+    terminationReason: TerminationReason,
+    hadBeenActive: Boolean,
+): CallType = when {
+    direction == Call.Details.DIRECTION_OUTGOING -> CallType.OUTGOING
+    terminationReason == TerminationReason.REJECTED -> CallType.REJECTED
+    terminationReason == TerminationReason.MISSED -> CallType.MISSED
+    direction == Call.Details.DIRECTION_INCOMING && !hadBeenActive -> CallType.MISSED
+    direction == Call.Details.DIRECTION_INCOMING -> CallType.INCOMING
+    else -> CallType.UNKNOWN
+}
+
 /**
- * Process-wide holder of the Call objects handed to us by [POCInCallService].
- * Manages the duration control state machine (Limit → Presence Check → Snooze/Disconnect).
+ * Process-wide holder of Telecom Call objects handed to us by [POCInCallService].
+ * Serializes all state transitions and manages an independent [CallSession] per call.
  */
 object ActiveCallStore {
     private class Entry(
         val id: Int,
+        val callIdKey: String,
         val call: Call,
         val direction: Int,
         var state: Int,
-        var activeSince: Long?,
+        val startWallTimeMs: Long,
+        var connectedWallTimeMs: Long? = null,
+        var activeSinceElapsedMs: Long? = null,
+        var lastActiveResumedElapsedMs: Long? = null,
+        var accumulatedActiveMs: Long = 0L,
+        var hadBeenActive: Boolean = false,
         var phoneNumber: String?,
+        var simAccountLabel: String? = null,
+        var isEmergency: Boolean = false,
+        var perCallProtectionDisabled: Boolean = false,
+        var session: CallSession,
     )
 
+    private val stateLock = Any()
     private val entries = ArrayList<Entry>()
     private var records: List<TestRecord> = emptyList()
     private var nextId = 1
     private val handler = Handler(Looper.getMainLooper())
 
-    private var currentSession = CallSessionInfo()
+    private var roleLost: Boolean = false
+    private var pendingAccountCallId: Int? = null
+    private var availableAccounts: List<PhoneAccountOption> = emptyList()
+    private var isCallUiVisible: Boolean = false
+    private var canPostPresenceAlert: Boolean = true
     private var timerRunning = false
 
     private val tickerRunnable = object : Runnable {
         override fun run() {
             onTimerTick()
-            if (timerRunning) {
+            val shouldContinue = synchronized(stateLock) { timerRunning }
+            if (shouldContinue) {
                 handler.postDelayed(this, 1000L)
             }
         }
@@ -160,6 +452,19 @@ object ActiveCallStore {
         _isSpeakerOn.value = on
     }
 
+    fun setCallUiVisible(visible: Boolean) {
+        synchronized(stateLock) {
+            isCallUiVisible = visible
+        }
+        publish()
+    }
+
+    fun updateAlertCapability(canPost: Boolean) {
+        synchronized(stateLock) {
+            canPostPresenceAlert = canPost
+        }
+    }
+
     fun toggleSpeaker() {
         POCInCallService.setSpeaker(!_isSpeakerOn.value)
     }
@@ -173,290 +478,769 @@ object ActiveCallStore {
                     call.stopDtmfTone()
                 } catch (_: Exception) {}
             }, 200L)
-            CallStateLogger.log("DTMF", "Sent DTMF: $digit")
+            // Privacy rule: NEVER log DTMF digits (may contain PINs/OTPs).
+            CallStateLogger.debug("DTMF", "Sent DTMF tone")
         } catch (e: Exception) {
-            CallStateLogger.log("DTMF", "Failed to send DTMF: ${e.message}")
+            CallStateLogger.debug("DTMF", "Failed to send DTMF tone: ${e.javaClass.simpleName}")
         }
+    }
+
+    // ---- Role & Policy Lifecycle ----------------------------------------------------------
+
+    fun updateDialerRoleHeld(held: Boolean) {
+        var stopVibe = false
+        synchronized(stateLock) {
+            roleLost = !held
+            if (!held) {
+                // Immediately disable monitoring & cancel all pending auto-disconnects.
+                for (entry in entries) {
+                    entry.session = entry.session.copy(
+                        protectionEnabled = false,
+                        nextCheckAt = null,
+                        confirmationDeadline = null,
+                        confirmationId = null,
+                        confirmationRemainingSeconds = 0,
+                        secondsUntilNextCheck = 0,
+                        state = if (entry.session.state == SessionState.WAITING_FOR_CONFIRMATION) {
+                            SessionState.ACTIVE
+                        } else {
+                            entry.session.state
+                        },
+                    )
+                }
+                stopVibe = true
+                CallStateLogger.log("ROLE", "ROLE_DIALER lost; monitoring disabled and pending alerts canceled")
+            }
+        }
+        if (stopVibe) CallVibrator.stop()
+        publish()
+    }
+
+    /**
+     * Re-evaluates all active calls when policy changes (global toggle, exclusions, limits).
+     */
+    fun onPolicyChanged(policy: CallPolicy) {
+        val now = SystemClock.elapsedRealtime()
+        var stopVibe = false
+        synchronized(stateLock) {
+            for (entry in entries) {
+                val exempt = roleLost || CallPolicyRepository.isCallExempt(
+                    phoneNumber = entry.phoneNumber,
+                    isEmergency = entry.isEmergency,
+                    perCallProtectionDisabled = entry.perCallProtectionDisabled,
+                    policy = policy,
+                )
+                if (exempt) {
+                    entry.session = entry.session.copy(
+                        protectionEnabled = false,
+                        nextCheckAt = null,
+                        confirmationDeadline = null,
+                        confirmationId = null,
+                        remainingMsWhilePaused = null,
+                        confirmationRemainingSeconds = 0,
+                        secondsUntilNextCheck = 0,
+                        alertSuppressedNoSurface = false,
+                        state = if (entry.session.state == SessionState.WAITING_FOR_CONFIRMATION) {
+                            SessionState.ACTIVE
+                        } else {
+                            entry.session.state
+                        },
+                    )
+                } else if (!entry.session.protectionEnabled && !entry.perCallProtectionDisabled && !entry.isEmergency) {
+                    // Protection re-enabled mid-call: start fresh window safely (never instant-disconnect).
+                    val next = if (entry.state == Call.STATE_ACTIVE) {
+                        now + (policy.maxDurationSeconds * 1000L)
+                    } else {
+                        null
+                    }
+                    entry.session = entry.session.copy(
+                        protectionEnabled = true,
+                        nextCheckAt = next,
+                        secondsUntilNextCheck = if (next != null) policy.maxDurationSeconds.toInt() else 0,
+                        state = if (entry.state == Call.STATE_ACTIVE) SessionState.ACTIVE else entry.session.state,
+                    )
+                }
+            }
+            if (entries.none { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }) {
+                stopVibe = true
+            }
+        }
+        if (stopVibe) CallVibrator.stop()
+        publish()
+    }
+
+    fun setCallProtectionEnabled(callId: Int, enabled: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        var stopVibe = false
+        synchronized(stateLock) {
+            val entry = entries.firstOrNull { it.id == callId } ?: return
+            if (entry.isEmergency) {
+                // Emergency calls are always excluded.
+                return
+            }
+            entry.perCallProtectionDisabled = !enabled
+            if (!enabled) {
+                entry.session = entry.session.copy(
+                    protectionEnabled = false,
+                    nextCheckAt = null,
+                    confirmationDeadline = null,
+                    confirmationId = null,
+                    remainingMsWhilePaused = null,
+                    confirmationRemainingSeconds = 0,
+                    secondsUntilNextCheck = 0,
+                    alertSuppressedNoSurface = false,
+                    state = if (entry.session.state == SessionState.WAITING_FOR_CONFIRMATION) {
+                        SessionState.ACTIVE
+                    } else {
+                        entry.session.state
+                    },
+                )
+                CallStateLogger.log("POLICY", "Protection disabled for call #${entry.id}")
+            } else {
+                val policy = CallPolicyRepository.getPolicy()
+                val exempt = roleLost || CallPolicyRepository.isCallExempt(
+                    entry.phoneNumber,
+                    entry.isEmergency,
+                    perCallProtectionDisabled = false,
+                    policy = policy,
+                )
+                val next = if (!exempt && entry.state == Call.STATE_ACTIVE) {
+                    now + (policy.maxDurationSeconds * 1000L)
+                } else {
+                    null
+                }
+                entry.session = entry.session.copy(
+                    protectionEnabled = !exempt,
+                    nextCheckAt = next,
+                    secondsUntilNextCheck = if (next != null) policy.maxDurationSeconds.toInt() else 0,
+                )
+                CallStateLogger.log("POLICY", "Protection re-enabled for call #${entry.id}")
+            }
+            if (entries.none { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }) {
+                stopVibe = true
+            }
+        }
+        if (stopVibe) CallVibrator.stop()
+        publish()
     }
 
     // ---- Called by POCInCallService -------------------------------------------------------
 
-    fun onCallAdded(call: Call) {
+    fun onCallAdded(
+        call: Call,
+        simAccountLabel: String? = null,
+        isRoleHeld: Boolean = true,
+    ) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
         val initial = stateOf(call)
         val reported = call.details?.callDirection ?: Call.Details.DIRECTION_UNKNOWN
         val phoneNum = extractNumber(call)
-        val entry = Entry(
-            id = nextId++,
-            call = call,
-            direction = inferDirection(reported, initial),
-            state = initial,
-            activeSince = if (initial == Call.STATE_ACTIVE) SystemClock.elapsedRealtime() else null,
-            phoneNumber = phoneNum,
-        )
-        entries.add(entry)
-        CallStateLogger.log(
-            "CALL",
-            "onCallAdded #${entry.id} dir=${CallStateNames.direction(entry.direction)} " +
-                "state=${CallStateNames.state(initial)}",
-        )
+        val isEmergency = detectEmergency(call, phoneNum)
+        val policy = CallPolicyRepository.getPolicy()
 
-        updateSessionForState(entry.state, entry.activeSince)
-        ensureTimer()
+        synchronized(stateLock) {
+            roleLost = !isRoleHeld
+            val id = nextId++
+            val callKey = UUID.randomUUID().toString()
+            val exempt = roleLost || CallPolicyRepository.isCallExempt(
+                phoneNumber = phoneNum,
+                isEmergency = isEmergency,
+                perCallProtectionDisabled = false,
+                policy = policy,
+            )
+            // On process recreation with an already-active call, start a fresh policy window safely.
+            val initialThreshold = if (initial == Call.STATE_ACTIVE && !exempt) {
+                nowElapsed + (policy.maxDurationSeconds * 1000L)
+            } else {
+                null
+            }
+            val session = CallSession(
+                sessionId = UUID.randomUUID().toString(),
+                callId = callKey,
+                startedAt = nowElapsed,
+                nextCheckAt = initialThreshold,
+                protectionEnabled = !exempt,
+                isEmergency = isEmergency,
+                state = mapTelecomToSessionState(initial),
+                secondsUntilNextCheck = if (initialThreshold != null) policy.maxDurationSeconds.toInt() else 0,
+            )
+            val entry = Entry(
+                id = id,
+                callIdKey = callKey,
+                call = call,
+                direction = inferDirection(reported, initial),
+                state = initial,
+                startWallTimeMs = nowWall,
+                connectedWallTimeMs = if (initial == Call.STATE_ACTIVE) nowWall else null,
+                activeSinceElapsedMs = if (initial == Call.STATE_ACTIVE) nowElapsed else null,
+                lastActiveResumedElapsedMs = if (initial == Call.STATE_ACTIVE) nowElapsed else null,
+                hadBeenActive = initial == Call.STATE_ACTIVE,
+                phoneNumber = phoneNum,
+                simAccountLabel = simAccountLabel,
+                isEmergency = isEmergency,
+                session = session,
+            )
+            entries.add(entry)
+            CallStateLogger.log(
+                "CALL",
+                "onCallAdded #${entry.id} dir=${CallStateNames.direction(entry.direction)} " +
+                    "state=${CallStateNames.state(initial)} emergency=$isEmergency protected=${!exempt}",
+            )
+            ensureTimerLocked()
+        }
         publish()
     }
 
-    fun onStateChanged(call: Call, newState: Int) {
-        val entry = find(call) ?: return
-        val old = entry.state
-        entry.state = newState
-        if (entry.phoneNumber == null) {
-            entry.phoneNumber = extractNumber(call)
-        }
-        if (newState == Call.STATE_ACTIVE && entry.activeSince == null) {
-            entry.activeSince = SystemClock.elapsedRealtime()
-        }
-        CallStateLogger.log(
-            "CALL",
-            "#${entry.id} ${CallStateNames.state(old)} -> ${CallStateNames.state(newState)}",
-        )
-        if (newState == Call.STATE_DISCONNECTED) markEnded(entry, "state=DISCONNECTED")
+    fun onStateChanged(call: Call, newState: Int, simAccountLabel: String? = null) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        var stopVibe = false
 
-        updateSessionForState(newState, entry.activeSince)
-        ensureTimer()
+        synchronized(stateLock) {
+            val entry = findLocked(call) ?: return
+            val old = entry.state
+            entry.state = newState
+            if (entry.phoneNumber == null) {
+                entry.phoneNumber = extractNumber(call)
+            }
+            if (!simAccountLabel.isNullOrBlank()) {
+                entry.simAccountLabel = simAccountLabel
+            }
+            val nowEmergency = detectEmergency(call, entry.phoneNumber)
+            if (nowEmergency && !entry.isEmergency) {
+                entry.isEmergency = true
+            }
+
+            if (old == Call.STATE_SELECT_PHONE_ACCOUNT && newState != Call.STATE_SELECT_PHONE_ACCOUNT) {
+                if (pendingAccountCallId == entry.id) {
+                    pendingAccountCallId = null
+                    availableAccounts = emptyList()
+                }
+            }
+
+            CallStateLogger.log(
+                "CALL",
+                "#${entry.id} ${CallStateNames.state(old)} -> ${CallStateNames.state(newState)}",
+            )
+
+            updateEntrySessionLocked(entry, old, newState, nowElapsed, nowWall)
+            if (newState == Call.STATE_DISCONNECTED) {
+                markTestEndedLocked(entry, "state=DISCONNECTED")
+            }
+            if (entries.none { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }) {
+                stopVibe = true
+            }
+            ensureTimerLocked()
+        }
+        if (stopVibe) CallVibrator.stop()
         publish()
     }
 
     fun onCallRemoved(call: Call) {
-        val entry = find(call) ?: return
-        CallStateLogger.log("CALL", "onCallRemoved #${entry.id}")
-        markEnded(entry, "onCallRemoved")
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        val recordToSave: CallRecord?
+        val callIdKey: String
+        var stopVibe = false
 
-        val durationSec = if (entry.activeSince != null) {
-            ((SystemClock.elapsedRealtime() - entry.activeSince!!) / 1000L).coerceAtLeast(0L)
-        } else {
-            0L
+        synchronized(stateLock) {
+            val entry = findLocked(call) ?: return
+            callIdKey = entry.callIdKey
+            CallStateLogger.log("CALL", "onCallRemoved #${entry.id}")
+            markTestEndedLocked(entry, "onCallRemoved")
+
+            // Finalize accumulated active duration.
+            if (entry.state == Call.STATE_ACTIVE && entry.lastActiveResumedElapsedMs != null) {
+                entry.accumulatedActiveMs += (nowElapsed - entry.lastActiveResumedElapsedMs!!).coerceAtLeast(0L)
+                entry.lastActiveResumedElapsedMs = null
+            }
+            val durationSec = (entry.accumulatedActiveMs / 1000L).coerceAtLeast(0L)
+
+            val disconnectCode = try {
+                entry.call.details?.disconnectCause?.code
+            } catch (_: Exception) {
+                null
+            }
+            val finalReason = resolveFinalTerminationReason(
+                pendingReason = entry.session.pendingTerminationReason,
+                telecomDisconnectCode = disconnectCode,
+                direction = entry.direction,
+                hadBeenActive = entry.hadBeenActive,
+            )
+            val callType = resolveCallType(entry.direction, finalReason, entry.hadBeenActive)
+
+            entry.session = entry.session.copy(
+                state = SessionState.DISCONNECTED,
+                terminationReason = finalReason,
+                disconnectAttemptInFlight = false,
+            )
+
+            recordToSave = CallRecord(
+                callId = entry.callIdKey,
+                phoneNumber = entry.phoneNumber ?: "Unknown",
+                callType = callType,
+                startTimestamp = entry.startWallTimeMs,
+                connectedTimestamp = entry.connectedWallTimeMs,
+                endTimestamp = nowWall,
+                durationSeconds = durationSec,
+                terminationReason = finalReason,
+                simAccount = entry.simAccountLabel,
+                snoozeCount = entry.session.snoozeCount,
+                protectionEnabled = entry.session.protectionEnabled,
+            )
+
+            if (pendingAccountCallId == entry.id) {
+                pendingAccountCallId = null
+                availableAccounts = emptyList()
+            }
+            entries.remove(entry)
+            if (entries.none { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }) {
+                stopVibe = true
+            }
+            ensureTimerLocked()
         }
 
-        CallRecorder.stopRecording()
+        CallRecorder.stopRecordingForCall(callIdKey)
+        if (stopVibe) CallVibrator.stop()
+        recordToSave?.let { CallHistoryRepository.addRecord(it) }
+        publish()
+    }
 
-        CallHistoryRepository.addRecord(
-            CallRecord(
-                phoneNumber = entry.phoneNumber ?: "Unknown",
-                direction = entry.direction,
-                timestampMs = System.currentTimeMillis(),
-                durationSeconds = durationSec,
-                autoDisconnected = currentSession.state == SessionState.DISCONNECTING,
-            ),
-        )
+    // ---- Dual-SIM Account Selection -------------------------------------------------------
 
-        entries.remove(entry)
-
-        if (entries.isEmpty()) {
-            CallVibrator.stop()
-            timerRunning = false
-            handler.removeCallbacks(tickerRunnable)
-            currentSession = CallSessionInfo(state = SessionState.IDLE)
+    fun setPendingPhoneAccounts(call: Call, accounts: List<PhoneAccountOption>) {
+        synchronized(stateLock) {
+            val entry = findLocked(call) ?: return
+            pendingAccountCallId = entry.id
+            availableAccounts = accounts
         }
         publish()
     }
 
-    // ---- Duration Control & Snooze State Machine (Section 29) ------------------------------
-
-    private fun updateSessionForState(telecomState: Int, activeSince: Long?) {
-        when (telecomState) {
-            Call.STATE_RINGING -> {
-                currentSession = currentSession.copy(state = SessionState.RINGING)
+    fun selectPhoneAccount(callId: Int, handle: PhoneAccountHandle) {
+        val call: Call
+        synchronized(stateLock) {
+            val entry = entries.firstOrNull { it.id == callId } ?: return
+            call = entry.call
+            if (pendingAccountCallId == callId) {
+                pendingAccountCallId = null
+                availableAccounts = emptyList()
             }
-            Call.STATE_DIALING, Call.STATE_CONNECTING -> {
-                currentSession = currentSession.copy(state = SessionState.CONNECTING)
+        }
+        try {
+            CallStateLogger.log("SIM", "User selected SIM account for call #$callId")
+            call.phoneAccountSelected(handle, false)
+        } catch (e: Exception) {
+            CallStateLogger.log("SIM", "Failed selecting SIM account: ${e.javaClass.simpleName}")
+        }
+        publish()
+    }
+
+    fun cancelAccountSelection(callId: Int) {
+        disconnectCall(callId, TerminationReason.USER_ENDED)
+        synchronized(stateLock) {
+            if (pendingAccountCallId == callId) {
+                pendingAccountCallId = null
+                availableAccounts = emptyList()
+            }
+        }
+        publish()
+    }
+
+    // ---- Timer & Serialized State Machine -------------------------------------------------
+
+    private fun updateEntrySessionLocked(
+        entry: Entry,
+        oldState: Int,
+        newState: Int,
+        nowElapsed: Long,
+        nowWall: Long,
+    ) {
+        val policy = CallPolicyRepository.getPolicy()
+        when (newState) {
+            Call.STATE_RINGING -> {
+                entry.session = entry.session.copy(state = SessionState.RINGING)
+            }
+            Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_SELECT_PHONE_ACCOUNT -> {
+                entry.session = entry.session.copy(state = SessionState.CONNECTING)
+            }
+            Call.STATE_HOLDING -> {
+                // Accumulate active time while leaving ACTIVE.
+                if (oldState == Call.STATE_ACTIVE && entry.lastActiveResumedElapsedMs != null) {
+                    entry.accumulatedActiveMs += (nowElapsed - entry.lastActiveResumedElapsedMs!!).coerceAtLeast(0L)
+                    entry.lastActiveResumedElapsedMs = null
+                }
+                // Explicit product behavior: suspend monitoring & clear alert while call is on hold.
+                val remaining = entry.session.nextCheckAt?.let { (it - nowElapsed).coerceAtLeast(0L) }
+                    ?: entry.session.remainingMsWhilePaused
+                entry.session = entry.session.copy(
+                    state = SessionState.HOLDING,
+                    remainingMsWhilePaused = remaining,
+                    nextCheckAt = null,
+                    confirmationDeadline = null,
+                    confirmationId = null,
+                    confirmationRemainingSeconds = 0,
+                    alertSuppressedNoSurface = false,
+                )
             }
             Call.STATE_ACTIVE -> {
-                if (currentSession.state != SessionState.WAITING_FOR_CONFIRMATION &&
-                    currentSession.state != SessionState.SNOOZED
-                ) {
-                    val policy = CallPolicyRepository.getPolicy()
-                    val since = activeSince ?: SystemClock.elapsedRealtime()
-                    val threshold = since + (policy.maxDurationSeconds * 1000L)
-                    currentSession = currentSession.copy(
+                if (!entry.hadBeenActive) {
+                    entry.hadBeenActive = true
+                    entry.connectedWallTimeMs = nowWall
+                    entry.activeSinceElapsedMs = nowElapsed
+                }
+                if (entry.lastActiveResumedElapsedMs == null) {
+                    entry.lastActiveResumedElapsedMs = nowElapsed
+                }
+                val exempt = roleLost || CallPolicyRepository.isCallExempt(
+                    entry.phoneNumber,
+                    entry.isEmergency,
+                    entry.perCallProtectionDisabled,
+                    policy,
+                )
+                if (exempt) {
+                    entry.session = entry.session.copy(
                         state = SessionState.ACTIVE,
-                        initialLimitAtElapsedMs = threshold,
-                        nextThresholdElapsedMs = threshold,
+                        protectionEnabled = false,
+                        nextCheckAt = null,
+                        confirmationDeadline = null,
+                        confirmationId = null,
+                        remainingMsWhilePaused = null,
+                    )
+                } else if (entry.session.state != SessionState.WAITING_FOR_CONFIRMATION &&
+                    entry.session.state != SessionState.SNOOZED
+                ) {
+                    val durationMs = entry.session.remainingMsWhilePaused ?: (policy.maxDurationSeconds * 1000L)
+                    val threshold = nowElapsed + durationMs
+                    entry.session = entry.session.copy(
+                        state = SessionState.ACTIVE,
+                        protectionEnabled = true,
+                        nextCheckAt = threshold,
+                        remainingMsWhilePaused = null,
+                        secondsUntilNextCheck = (durationMs / 1000L).coerceAtLeast(0L).toInt(),
                     )
                 }
             }
-            Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING -> {
-                CallVibrator.stop()
-                currentSession = currentSession.copy(state = SessionState.DISCONNECTED)
+            Call.STATE_DISCONNECTING -> {
+                if (oldState == Call.STATE_ACTIVE && entry.lastActiveResumedElapsedMs != null) {
+                    entry.accumulatedActiveMs += (nowElapsed - entry.lastActiveResumedElapsedMs!!).coerceAtLeast(0L)
+                    entry.lastActiveResumedElapsedMs = null
+                }
+                entry.session = entry.session.copy(
+                    state = SessionState.DISCONNECTING,
+                    confirmationId = null,
+                    confirmationDeadline = null,
+                )
+            }
+            Call.STATE_DISCONNECTED -> {
+                if (oldState == Call.STATE_ACTIVE && entry.lastActiveResumedElapsedMs != null) {
+                    entry.accumulatedActiveMs += (nowElapsed - entry.lastActiveResumedElapsedMs!!).coerceAtLeast(0L)
+                    entry.lastActiveResumedElapsedMs = null
+                }
+                entry.session = entry.session.copy(
+                    state = SessionState.DISCONNECTED,
+                    confirmationId = null,
+                    confirmationDeadline = null,
+                    disconnectAttemptInFlight = false,
+                )
             }
         }
     }
 
-    private fun ensureTimer() {
-        val hasActiveOrRinging = entries.any {
-            it.state == Call.STATE_ACTIVE || it.state == Call.STATE_RINGING ||
-                it.state == Call.STATE_DIALING || it.state == Call.STATE_CONNECTING
+    private fun ensureTimerLocked() {
+        val needsTimer = entries.any {
+            it.state == Call.STATE_ACTIVE
         }
-        if (hasActiveOrRinging && !timerRunning) {
+        if (needsTimer && !timerRunning) {
             timerRunning = true
             handler.post(tickerRunnable)
-        } else if (!hasActiveOrRinging && timerRunning) {
+        } else if (!needsTimer && timerRunning) {
             timerRunning = false
             handler.removeCallbacks(tickerRunnable)
         }
     }
 
     private fun onTimerTick() {
-        val primary = primaryEntry()
-        if (primary == null || primary.state != Call.STATE_ACTIVE) {
-            if (currentSession.state == SessionState.WAITING_FOR_CONFIRMATION) {
-                CallVibrator.stop()
-            }
-            publish()
-            return
-        }
-
         val now = SystemClock.elapsedRealtime()
         val policy = CallPolicyRepository.getPolicy()
+        var startVibe = false
+        var stopVibe = false
+        val toDisconnect = mutableListOf<Int>()
 
-        when (currentSession.state) {
-            SessionState.ACTIVE, SessionState.SNOOZED -> {
-                val threshold = currentSession.nextThresholdElapsedMs ?: Long.MAX_VALUE
-                if (now >= threshold) {
-                    // Call limit reached! Trigger presence confirmation
-                    val deadline = now + (policy.confirmationWindowSeconds * 1000L)
-                    currentSession = currentSession.copy(
-                        state = SessionState.WAITING_FOR_CONFIRMATION,
-                        confirmationDeadlineElapsedMs = deadline,
-                        confirmationRemainingSeconds = policy.confirmationWindowSeconds.toInt(),
-                    )
-                    CallStateLogger.log(
-                        "LIMIT",
-                        "Call duration limit reached! Alerting user for presence confirmation (window: ${policy.confirmationWindowSeconds}s)",
-                    )
-                    CallVibrator.startAlertVibration()
-                } else {
-                    val secs = ((threshold - now) / 1000L).coerceAtLeast(0).toInt()
-                    currentSession = currentSession.copy(secondsUntilNextCheck = secs)
-                }
+        synchronized(stateLock) {
+            val canPresentAlert = isCallUiVisible || canPostPresenceAlert
+            for (entry in entries) {
+                if (entry.state != Call.STATE_ACTIVE) continue
+                val exempt = roleLost || CallPolicyRepository.isCallExempt(
+                    entry.phoneNumber,
+                    entry.isEmergency,
+                    entry.perCallProtectionDisabled,
+                    policy,
+                )
+                val effect = evaluateSessionTick(
+                    entryState = entry.state,
+                    session = entry.session,
+                    nowElapsedMs = now,
+                    confirmationWindowSeconds = policy.confirmationWindowSeconds,
+                    canPresentAlert = canPresentAlert,
+                    isExempt = exempt,
+                )
+                entry.session = effect.updatedSession
+                effect.logEvent?.let { CallStateLogger.log("LIMIT", "#${entry.id} $it") }
+                if (effect.shouldStartVibration) startVibe = true
+                if (effect.shouldStopVibration) stopVibe = true
+                if (effect.shouldAutoDisconnect) toDisconnect.add(entry.id)
             }
-            SessionState.WAITING_FOR_CONFIRMATION -> {
-                val deadline = currentSession.confirmationDeadlineElapsedMs ?: now
-                val remaining = ((deadline - now) / 1000L).toInt()
-                if (now >= deadline) {
-                    // Timeout with no user response! Auto-disconnect call
-                    CallStateLogger.log(
-                        "LIMIT",
-                        "PRESENCE TIMEOUT: No response from user within confirmation window -> Auto-disconnecting call",
-                    )
-                    CallVibrator.stop()
-                    currentSession = currentSession.copy(
-                        state = SessionState.DISCONNECTING,
-                        confirmationRemainingSeconds = 0,
-                    )
-                    publish()
-                    disconnectTest()
-                    return
-                } else {
-                    currentSession = currentSession.copy(
-                        confirmationRemainingSeconds = remaining.coerceAtLeast(0),
-                    )
-                }
+            if (entries.any { it.session.state == SessionState.WAITING_FOR_CONFIRMATION && !it.session.alertSuppressedNoSurface }) {
+                stopVibe = false
             }
-            else -> {}
         }
+
+        if (startVibe) CallVibrator.startAlertVibration()
+        if (stopVibe) CallVibrator.stop()
         publish()
+
+        for (callId in toDisconnect) {
+            disconnectCall(callId, TerminationReason.PRESENCE_TIMEOUT)
+        }
     }
 
     /**
-     * User explicitly taps "I'm still here" (Snooze).
-     * Grants the configured snooze interval, stops vibration, and schedules the next presence check.
+     * User confirms presence ("I'm Here").
+     * Strictly validates sessionId, confirmationId, active state, waiting state, deadline, and idempotency.
      */
-    fun snooze() {
+    fun snooze(
+        callId: Int? = null,
+        sessionId: String? = null,
+        confirmationId: String? = null,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ): SnoozeResult {
         val policy = CallPolicyRepository.getPolicy()
-        val now = SystemClock.elapsedRealtime()
-        val nextThreshold = now + (policy.snoozeDurationSeconds * 1000L)
-        val count = currentSession.snoozeCount + 1
+        val result: SnoozeResult
+        var shouldStopVibe = false
 
-        CallVibrator.stop()
-        currentSession = currentSession.copy(
-            state = SessionState.SNOOZED,
-            nextThresholdElapsedMs = nextThreshold,
-            confirmationDeadlineElapsedMs = null,
-            snoozeCount = count,
-            confirmationRemainingSeconds = 0,
-            secondsUntilNextCheck = policy.snoozeDurationSeconds.toInt(),
-        )
-        CallStateLogger.log(
-            "SNOOZE",
-            "User confirmed presence. Snoozed call for ${policy.snoozeDurationSeconds}s (snooze #$count)",
-        )
-        publish()
-    }
+        synchronized(stateLock) {
+            val entry = if (callId != null) {
+                entries.firstOrNull { it.id == callId }
+            } else {
+                primaryEntryLocked()
+            }
+            if (entry == null) {
+                CallStateLogger.log("SNOOZE", "Rejected snooze: call not found (callId=$callId)")
+                return SnoozeResult.CALL_NOT_FOUND
+            }
 
-    // ---- Exposed to UI and Service --------------------------------------------------------
-
-    fun primaryCall(): Call? = primaryEntry()?.call
-
-    fun answer() {
-        val e = entries.firstOrNull { it.state == Call.STATE_RINGING } ?: return
-        CallStateLogger.log("ACTION", "answer() on #${e.id}")
-        e.call.answer(VideoProfile.STATE_AUDIO_ONLY)
-    }
-
-    fun reject() {
-        val e = entries.firstOrNull { it.state == Call.STATE_RINGING } ?: return
-        CallStateLogger.log("ACTION", "reject() on #${e.id}")
-        e.call.reject(false, null)
-    }
-
-    /** The critical action: ask Telecom to end the live call and verify it really ends. */
-    fun disconnectTest() {
-        CallVibrator.stop()
-        val e = primaryEntry()
-        if (e == null) {
-            CallStateLogger.log("DISCONNECT", "No call to disconnect")
-            return
+            val (res, updated) = validateAndSnooze(
+                entryState = entry.state,
+                session = entry.session,
+                requestedSessionId = sessionId,
+                requestedConfirmationId = confirmationId,
+                nowElapsedMs = nowElapsedMs,
+                snoozeDurationSeconds = policy.snoozeDurationSeconds,
+            )
+            result = res
+            if (res == SnoozeResult.ACCEPTED) {
+                entry.session = updated
+                CallStateLogger.log(
+                    "SNOOZE",
+                    "Accepted presence confirmation for #${entry.id}; snoozed ${policy.snoozeDurationSeconds}s (#${updated.snoozeCount})",
+                )
+                if (entries.none { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }) {
+                    shouldStopVibe = true
+                }
+            } else {
+                CallStateLogger.log("SNOOZE", "Rejected snooze for #${entry.id}: $res")
+            }
         }
-        if (e.state == Call.STATE_RINGING) {
-            CallStateLogger.log("DISCONNECT", "Call is ringing: use Reject, not Disconnect")
-            reject()
-            return
-        }
-        val record = TestRecord(
-            callId = e.id,
-            direction = e.direction,
-            stateAtRequest = e.state,
-            requestedAtElapsedMs = SystemClock.elapsedRealtime(),
-        )
-        records = records + record
-        CallStateLogger.log(
-            "DISCONNECT",
-            "REQUEST call.disconnect() on #${e.id} dir=${CallStateNames.direction(e.direction)} " +
-                "state=${CallStateNames.state(e.state)}",
-        )
+
+        if (shouldStopVibe) CallVibrator.stop()
         publish()
+        return result
+    }
+
+    // ---- Call Actions ---------------------------------------------------------------------
+
+    fun primaryCall(): Call? = synchronized(stateLock) { primaryEntryLocked()?.call }
+
+    fun answer(callId: Int? = null) {
+        val call: Call
+        val id: Int
+        synchronized(stateLock) {
+            val e = if (callId != null) {
+                entries.firstOrNull { it.id == callId && it.state == Call.STATE_RINGING }
+            } else {
+                entries.firstOrNull { it.state == Call.STATE_RINGING }
+            } ?: return
+            call = e.call
+            id = e.id
+        }
+        CallStateLogger.log("ACTION", "answer() on #$id")
         try {
-            e.call.disconnect()
+            call.answer(VideoProfile.STATE_AUDIO_ONLY)
+        } catch (e: Exception) {
+            CallStateLogger.log("ACTION", "answer() failed on #$id: ${e.javaClass.simpleName}")
+        }
+    }
+
+    fun reject(callId: Int? = null) {
+        val call: Call
+        val id: Int
+        synchronized(stateLock) {
+            val e = if (callId != null) {
+                entries.firstOrNull { it.id == callId && it.state == Call.STATE_RINGING }
+            } else {
+                entries.firstOrNull { it.state == Call.STATE_RINGING }
+            } ?: return
+            e.session = e.session.copy(pendingTerminationReason = TerminationReason.REJECTED)
+            call = e.call
+            id = e.id
+        }
+        CallStateLogger.log("ACTION", "reject() on #$id")
+        try {
+            call.reject(false, null)
+        } catch (e: Exception) {
+            CallStateLogger.log("ACTION", "reject() failed on #$id: ${e.javaClass.simpleName}")
+        }
+    }
+
+    fun swapCalls() {
+        val activeCall: Call?
+        val heldCall: Call?
+        synchronized(stateLock) {
+            activeCall = entries.firstOrNull { it.state == Call.STATE_ACTIVE }?.call
+            heldCall = entries.firstOrNull { it.state == Call.STATE_HOLDING }?.call
+        }
+        try {
+            if (activeCall != null && heldCall != null) {
+                activeCall.hold()
+                heldCall.unhold()
+            } else if (heldCall != null) {
+                heldCall.unhold()
+            } else if (activeCall != null) {
+                activeCall.hold()
+            }
+        } catch (e: Exception) {
+            CallStateLogger.log("ACTION", "swapCalls() failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    fun disconnectCall(callId: Int?, reason: TerminationReason = TerminationReason.USER_ENDED) {
+        val now = SystemClock.elapsedRealtime()
+        val call: Call
+        val targetId: Int
+        val record: TestRecord
+
+        synchronized(stateLock) {
+            val e = if (callId != null) {
+                entries.firstOrNull { it.id == callId }
+            } else {
+                primaryEntryLocked()
+            }
+            if (e == null) {
+                CallStateLogger.log("DISCONNECT", "No call to disconnect (callId=$callId)")
+                return
+            }
+            if (e.state == Call.STATE_RINGING) {
+                reject(e.id)
+                return
+            }
+            // Rate-limit repeated disconnect calls so failures do not spam Telecom.
+            if (e.session.disconnectAttemptInFlight &&
+                now - e.session.lastDisconnectAttemptMs < DISCONNECT_RETRY_COOLDOWN_MS
+            ) {
+                CallStateLogger.log("DISCONNECT", "Skipping duplicate disconnect on #${e.id} (in flight)")
+                return
+            }
+            e.session = e.session.copy(
+                pendingTerminationReason = e.session.pendingTerminationReason ?: reason,
+                disconnectAttemptInFlight = true,
+                lastDisconnectAttemptMs = now,
+                disconnectFailedMessage = null,
+            )
+            record = TestRecord(
+                callId = e.id,
+                direction = e.direction,
+                stateAtRequest = e.state,
+                requestedAtElapsedMs = now,
+            )
+            records = records + record
+            call = e.call
+            targetId = e.id
+        }
+
+        if (entriesNoneWaiting()) CallVibrator.stop()
+        CallStateLogger.log("DISCONNECT", "REQUEST disconnect() on #$targetId reason=$reason")
+        publish()
+
+        try {
+            call.disconnect()
         } catch (t: Throwable) {
-            CallStateLogger.log("DISCONNECT", "disconnect() THREW ${t.javaClass.simpleName}: ${t.message}")
-            replaceRecord(record) { it.copy(outcome = DisconnectOutcome.NO_CONFIRMATION) }
+            CallStateLogger.log("DISCONNECT", "disconnect() threw ${t.javaClass.simpleName} on #$targetId")
+            synchronized(stateLock) {
+                entries.firstOrNull { it.id == targetId }?.let { entry ->
+                    entry.session = entry.session.copy(
+                        disconnectAttemptInFlight = false,
+                        disconnectFailedMessage = "Could not end call automatically. Please hang up manually.",
+                        state = mapTelecomToSessionState(entry.state),
+                    )
+                }
+                replaceRecordLocked(record) { it.copy(outcome = DisconnectOutcome.NO_CONFIRMATION) }
+            }
             publish()
             return
         }
-        handler.postDelayed({ onDisconnectTimeout(record) }, DISCONNECT_TIMEOUT_MS)
+        handler.postDelayed({ onDisconnectTimeout(targetId, record) }, DISCONNECT_TIMEOUT_MS)
     }
 
+    /** Convenience wrapper for existing UI callers. */
+    fun disconnectTest() = disconnectCall(null, TerminationReason.USER_ENDED)
+
     fun setRemoteResult(remoteCallEnded: Boolean) {
-        val last = records.lastOrNull() ?: return
-        replaceRecord(last) { it.copy(remoteConfirmed = remoteCallEnded) }
-        CallStateLogger.log(
-            "RESULT",
-            "Human check for test on #${last.callId}: remote call ended = $remoteCallEnded",
-        )
+        synchronized(stateLock) {
+            val last = records.lastOrNull() ?: return
+            replaceRecordLocked(last) { it.copy(remoteConfirmed = remoteCallEnded) }
+            CallStateLogger.log("RESULT", "Human check on #${last.callId}: remoteEnded=$remoteCallEnded")
+        }
         publish()
     }
 
+    fun cleanup() {
+        synchronized(stateLock) {
+            timerRunning = false
+            handler.removeCallbacks(tickerRunnable)
+        }
+        CallVibrator.stop()
+    }
+
     // ---- Internals ------------------------------------------------------------------------
+
+    private fun entriesNoneWaiting(): Boolean = synchronized(stateLock) {
+        entries.none { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }
+    }
+
+    private fun detectEmergency(call: Call, phoneNumber: String?): Boolean {
+        try {
+            if (call.details?.hasProperty(Call.Details.PROPERTY_EMERGENCY_CALLBACK_MODE) == true) {
+                return true
+            }
+        } catch (_: Exception) {}
+        return try {
+            !phoneNumber.isNullOrBlank() && PhoneNumberUtils.isEmergencyNumber(phoneNumber)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun mapTelecomToSessionState(state: Int): SessionState = when (state) {
+        Call.STATE_RINGING -> SessionState.RINGING
+        Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_SELECT_PHONE_ACCOUNT -> SessionState.CONNECTING
+        Call.STATE_ACTIVE -> SessionState.ACTIVE
+        Call.STATE_HOLDING -> SessionState.HOLDING
+        Call.STATE_DISCONNECTING -> SessionState.DISCONNECTING
+        Call.STATE_DISCONNECTED -> SessionState.DISCONNECTED
+        else -> SessionState.IDLE
+    }
 
     private fun extractNumber(call: Call): String? {
         val handle = call.details?.handle
@@ -468,22 +1252,32 @@ object ActiveCallStore {
         return null
     }
 
-    private fun onDisconnectTimeout(record: TestRecord) {
-        val current = records.firstOrNull {
-            it.callId == record.callId && it.requestedAtElapsedMs == record.requestedAtElapsedMs
-        } ?: return
-        if (current.outcome != DisconnectOutcome.PENDING) return
-        val now = SystemClock.elapsedRealtime()
-        val outcome = evaluateDisconnect(current.requestedAtElapsedMs, null, now)
-        CallStateLogger.log(
-            "DISCONNECT",
-            "TIMEOUT after ${DISCONNECT_TIMEOUT_MS}ms: Telecom did NOT confirm call end -> $outcome",
-        )
-        replaceRecord(current) { it.copy(outcome = outcome) }
-        publish()
+    private fun onDisconnectTimeout(callId: Int, record: TestRecord) {
+        var changed = false
+        synchronized(stateLock) {
+            val current = records.firstOrNull {
+                it.callId == record.callId && it.requestedAtElapsedMs == record.requestedAtElapsedMs
+            } ?: return
+            if (current.outcome != DisconnectOutcome.PENDING) return
+            val now = SystemClock.elapsedRealtime()
+            val outcome = evaluateDisconnect(current.requestedAtElapsedMs, null, now)
+            replaceRecordLocked(current) { it.copy(outcome = outcome) }
+            entries.firstOrNull { it.id == callId }?.let { entry ->
+                if (entry.state != Call.STATE_DISCONNECTED) {
+                    entry.session = entry.session.copy(
+                        disconnectAttemptInFlight = false,
+                        disconnectFailedMessage = "Telecom did not confirm call end. Please hang up manually.",
+                        state = mapTelecomToSessionState(entry.state),
+                    )
+                }
+            }
+            CallStateLogger.log("DISCONNECT", "TIMEOUT after ${DISCONNECT_TIMEOUT_MS}ms on #$callId -> $outcome")
+            changed = true
+        }
+        if (changed) publish()
     }
 
-    private fun markEnded(entry: Entry, via: String) {
+    private fun markTestEndedLocked(entry: Entry, via: String) {
         val now = SystemClock.elapsedRealtime()
         val pending = records.firstOrNull {
             it.callId == entry.id && it.outcome == DisconnectOutcome.PENDING && it.endedAtElapsedMs == null
@@ -493,16 +1287,17 @@ object ActiveCallStore {
             "DISCONNECT",
             "Telecom confirmed end via $via ${now - pending.requestedAtElapsedMs}ms after request -> $outcome",
         )
-        replaceRecord(pending) { it.copy(endedAtElapsedMs = now, outcome = outcome) }
+        replaceRecordLocked(pending) { it.copy(endedAtElapsedMs = now, outcome = outcome) }
     }
 
-    private fun replaceRecord(target: TestRecord, transform: (TestRecord) -> TestRecord) {
+    private fun replaceRecordLocked(target: TestRecord, transform: (TestRecord) -> TestRecord) {
         records = records.map { if (it == target) transform(it) else it }
     }
 
-    private fun primaryEntry(): Entry? {
+    private fun primaryEntryLocked(): Entry? {
         val order = listOf(
             Call.STATE_ACTIVE,
+            Call.STATE_SELECT_PHONE_ACCOUNT,
             Call.STATE_RINGING,
             Call.STATE_DIALING,
             Call.STATE_CONNECTING,
@@ -511,16 +1306,36 @@ object ActiveCallStore {
         return order.firstNotNullOfOrNull { s -> entries.firstOrNull { it.state == s } } ?: entries.firstOrNull()
     }
 
-    private fun find(call: Call): Entry? = entries.firstOrNull { it.call === call }
+    private fun findLocked(call: Call): Entry? = entries.firstOrNull { it.call === call }
 
     @Suppress("DEPRECATION")
     private fun stateOf(call: Call): Int = call.state
 
     private fun publish() {
-        _state.value = StoreState(
-            calls = entries.map { CallView(it.id, it.state, it.direction, it.activeSince, it.phoneNumber) },
-            records = records,
-            session = currentSession,
-        )
+        val snapshot = synchronized(stateLock) {
+            StoreState(
+                calls = entries.map {
+                    CallView(
+                        id = it.id,
+                        callIdKey = it.callIdKey,
+                        state = it.state,
+                        direction = it.direction,
+                        activeSinceElapsedMs = it.activeSinceElapsedMs,
+                        phoneNumber = it.phoneNumber,
+                        session = it.session,
+                        isEmergency = it.isEmergency,
+                        simAccountLabel = it.simAccountLabel,
+                        perCallProtectionDisabled = it.perCallProtectionDisabled,
+                    )
+                },
+                records = records,
+                roleLost = roleLost,
+                pendingAccountCallId = pendingAccountCallId,
+                availableAccounts = availableAccounts,
+                isCallUiVisible = isCallUiVisible,
+                canPostPresenceAlert = canPostPresenceAlert,
+            )
+        }
+        _state.value = snapshot
     }
 }

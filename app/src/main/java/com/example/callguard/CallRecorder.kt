@@ -6,22 +6,27 @@ import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.os.Build
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Handles in-call audio recording using public Android MediaRecorder APIs.
- * Saved to app-specific external storage (no external storage permissions required).
+ * Experimental call audio recorder using public Android MediaRecorder APIs.
+ * Note: Android restricts direct cellular downlink capture for third-party apps;
+ * capture quality and two-way audio availability vary by device and OS version.
+ *
+ * Privacy: filenames never contain phone numbers.
  */
 object CallRecorder {
 
     private var recorder: MediaRecorder? = null
     private var activeFile: File? = null
+    private var activeCallId: String? = null
     private var startTimestamp = 0L
 
     private val _isRecording = MutableStateFlow(false)
@@ -33,7 +38,7 @@ object CallRecorder {
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
     @Synchronized
-    fun startRecording(context: Context, phoneNumber: String?): Boolean {
+    fun startRecording(context: Context, callId: String? = null): Boolean {
         if (_isRecording.value) return true
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -43,13 +48,19 @@ object CallRecorder {
             return false
         }
 
+        var localRecorder: MediaRecorder? = null
+        var file: File? = null
         try {
             val dir = context.getExternalFilesDir("CallRecordings") ?: context.filesDir
-            if (!dir.exists()) dir.mkdirs()
+            if (!dir.exists() && !dir.mkdirs()) {
+                CallStateLogger.log("RECORD", "Failed to create recordings directory")
+                return false
+            }
 
-            val cleanNumber = (phoneNumber ?: "Call").replace(Regex("[^0-9a-zA-Z+]"), "_")
-            val fileName = "Call_${cleanNumber}_${dateFormat.format(Date())}.m4a"
-            val file = File(dir, fileName)
+            // Privacy: never include phone numbers in recording filenames.
+            val shortId = (callId ?: UUID.randomUUID().toString()).take(8).replace(Regex("[^0-9a-zA-Z]"), "")
+            val fileName = "Call_${dateFormat.format(Date())}_$shortId.m4a"
+            file = File(dir, fileName)
 
             @Suppress("DEPRECATION")
             val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -57,11 +68,12 @@ object CallRecorder {
             } else {
                 MediaRecorder()
             }
+            localRecorder = mr
 
-            // Prefer VOICE_COMMUNICATION for calls, fallback to MIC
+            // Prefer VOICE_COMMUNICATION for calls, fallback to MIC.
             try {
                 mr.setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 mr.setAudioSource(MediaRecorder.AudioSource.MIC)
             }
 
@@ -76,18 +88,41 @@ object CallRecorder {
 
             recorder = mr
             activeFile = file
+            activeCallId = callId
             startTimestamp = System.currentTimeMillis()
 
             _isRecording.value = true
             _currentFile.value = file
 
-            CallStateLogger.log("RECORD", "Started recording call to: ${file.name}")
+            CallStateLogger.log("RECORD", "Recording started: $fileName")
             return true
         } catch (e: Exception) {
-            CallStateLogger.log("RECORD", "Failed to start recording: ${e.message}")
-            stopRecording()
+            CallStateLogger.log("RECORD", "Recording failed to start: ${e.javaClass.simpleName}")
+            try {
+                localRecorder?.reset()
+                localRecorder?.release()
+            } catch (_: Exception) {}
+            try {
+                if (file != null && file.exists() && file.length() == 0L) {
+                    file.delete()
+                }
+            } catch (_: Exception) {}
+            recorder = null
+            activeFile = null
+            activeCallId = null
+            _isRecording.value = false
+            _currentFile.value = null
             return false
         }
+    }
+
+    /** Stops recording only if [callId] owns the active recording session. */
+    @Synchronized
+    fun stopRecordingForCall(callId: String): File? {
+        if (activeCallId != null && activeCallId != callId) {
+            return null
+        }
+        return stopRecording()
     }
 
     @Synchronized
@@ -98,21 +133,21 @@ object CallRecorder {
         try {
             recorder?.stop()
         } catch (e: Exception) {
-            CallStateLogger.log("RECORD", "Exception while stopping MediaRecorder: ${e.message}")
+            CallStateLogger.debug("RECORD", "Exception stopping MediaRecorder: ${e.javaClass.simpleName}")
         } finally {
             try {
                 recorder?.reset()
                 recorder?.release()
             } catch (_: Exception) {}
             recorder = null
+            activeCallId = null
+            activeFile = null
+            _isRecording.value = false
+            _currentFile.value = null
         }
 
-        _isRecording.value = false
-        _currentFile.value = null
-        activeFile = null
-
         if (saved != null && saved.exists()) {
-            CallStateLogger.log("RECORD", "Call recording saved (${saved.length()} bytes): ${saved.absolutePath}")
+            CallStateLogger.log("RECORD", "Recording saved (${saved.length()} bytes): ${saved.name}")
         }
         return saved
     }

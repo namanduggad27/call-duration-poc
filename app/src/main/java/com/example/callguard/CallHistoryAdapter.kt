@@ -1,12 +1,12 @@
 package com.example.callguard
 
-import android.telecom.Call
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -44,31 +44,58 @@ class CallHistoryAdapter(
         private val btnCallBack: ImageButton = itemView.findViewById(R.id.btnCallBack)
 
         fun bind(record: CallRecord) {
-            val contact = ContactHelper.getContact(itemView.context, record.phoneNumber)
+            // Fast cache-only lookup to avoid blocking main thread during scroll.
+            val contact = ContactHelper.getCachedContact(record.phoneNumber)
+            val isMissedOrRejected = record.callType == CallType.MISSED || record.callType == CallType.REJECTED
+
             if (contact != null) {
                 tvContactName.text = contact.name
+                tvContactName.setTextColor(
+                    ContextCompat.getColor(
+                        itemView.context,
+                        if (isMissedOrRejected) R.color.cg_missed_call else R.color.cg_text_primary,
+                    ),
+                )
                 tvContactName.visibility = View.VISIBLE
                 tvPhoneNumber.text = record.phoneNumber
-                tvPhoneNumber.setTextColor(android.graphics.Color.parseColor("#8B949E"))
+                tvPhoneNumber.setTextColor(ContextCompat.getColor(itemView.context, R.color.cg_text_secondary))
             } else {
                 tvContactName.visibility = View.GONE
                 tvPhoneNumber.text = record.phoneNumber
-                tvPhoneNumber.setTextColor(android.graphics.Color.parseColor("#FFFFFF"))
+                tvPhoneNumber.setTextColor(
+                    ContextCompat.getColor(
+                        itemView.context,
+                        if (isMissedOrRejected) R.color.cg_missed_call else R.color.cg_text_primary,
+                    ),
+                )
             }
 
-            tvTimestamp.text = dateFormat.format(Date(record.timestampMs))
+            tvTimestamp.text = dateFormat.format(Date(record.startTimestamp))
 
-            val isIncoming = record.direction == Call.Details.DIRECTION_INCOMING
-            ivDirection.setImageResource(if (isIncoming) R.drawable.ic_call_incoming else R.drawable.ic_call_outgoing)
+            val iconRes = when (record.callType) {
+                CallType.INCOMING -> R.drawable.ic_call_incoming
+                CallType.OUTGOING -> R.drawable.ic_call_outgoing
+                CallType.MISSED, CallType.REJECTED -> R.drawable.ic_call_missed
+                CallType.UNKNOWN -> R.drawable.ic_call_incoming
+            }
+            ivDirection.setImageResource(iconRes)
 
             val mins = record.durationSeconds / 60
             val secs = record.durationSeconds % 60
-            val durText = if (record.autoDisconnected) {
-                "%02d:%02d (Ended)".format(mins, secs)
-            } else {
-                "%02d:%02d".format(mins, secs)
+            val durText = when {
+                record.terminationReason == TerminationReason.PRESENCE_TIMEOUT ->
+                    "%02d:%02d (Auto-ended)".format(mins, secs)
+                record.callType == CallType.MISSED -> "Missed"
+                record.callType == CallType.REJECTED -> "Declined"
+                else -> "%02d:%02d".format(mins, secs)
             }
             tvDuration.text = durText
+            tvDuration.setTextColor(
+                ContextCompat.getColor(
+                    itemView.context,
+                    if (isMissedOrRejected) R.color.cg_missed_call else R.color.cg_text_secondary,
+                ),
+            )
 
             btnCallBack.setOnClickListener { onCallClick(record.phoneNumber) }
             itemView.setOnClickListener { onCallClick(record.phoneNumber) }

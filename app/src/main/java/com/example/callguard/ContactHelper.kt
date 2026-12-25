@@ -7,11 +7,15 @@ import android.net.Uri
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Resolves phone numbers to contact names and photo URIs using Android's native Contacts Provider.
- * Contacts synced with Google Accounts on the device are automatically included.
- * Also provides Favourites (starred contacts) and live contact search.
+ * - Uses a non-null sentinel inside ConcurrentHashMap (never inserts null values).
+ * - Safely handles unsaved numbers, unavailable details, and denied READ_CONTACTS permission.
+ * - Supports async IO lookups so typing/scrolling never blocks the main thread.
+ * - Cache is cleared automatically when contacts change (via CallGuardApp ContentObserver).
  */
 object ContactHelper {
 
@@ -28,14 +32,47 @@ object ContactHelper {
         val isStarred: Boolean = false,
     )
 
-    private val cache = ConcurrentHashMap<String, ContactDetails?>()
+    private val noContactSentinel = ContactDetails(name = "")
+    private val cache = ConcurrentHashMap<String, ContactDetails>()
+
+    /** Fast non-blocking cache-only read (safe on main thread). */
+    fun getCachedContact(phoneNumber: String?): ContactDetails? {
+        val normalized = normalizeCacheKey(phoneNumber) ?: return null
+        val entry = cache[normalized] ?: return null
+        return entry.takeUnless { it === noContactSentinel }
+    }
+
+    /** Off-main-thread contact lookup. */
+    suspend fun getContactAsync(context: Context, phoneNumber: String?): ContactDetails? =
+        withContext(Dispatchers.IO) { getContact(context, phoneNumber) }
+
+    /** Off-main-thread starred contacts query. */
+    suspend fun getStarredContactsAsync(context: Context): List<ContactItem> =
+        withContext(Dispatchers.IO) { getStarredContacts(context) }
+
+    /** Off-main-thread contact search query. */
+    suspend fun searchContactsAsync(context: Context, query: String): List<ContactItem> =
+        withContext(Dispatchers.IO) { searchContacts(context, query) }
+
+    /**
+     * Pure cache helper exposed for unit testing sentinel behavior without Android framework dependencies.
+     */
+    internal fun normalizeCacheKey(phoneNumber: String?): String? {
+        if (phoneNumber.isNullOrBlank()) return null
+        val normalized = phoneNumber.replace(Regex("[^0-9+]"), "")
+        return normalized.takeIf { it.isNotEmpty() }
+    }
+
+    internal fun putCachedForTest(key: String, value: ContactDetails?) {
+        cache[key] = value ?: noContactSentinel
+    }
+
+    internal fun hasCacheEntryForTest(key: String): Boolean = cache.containsKey(key)
 
     fun getContact(context: Context, phoneNumber: String?): ContactDetails? {
-        if (phoneNumber.isNullOrBlank()) return null
-
-        val normalized = phoneNumber.replace(Regex("[^0-9+]"), "")
-        if (cache.containsKey(normalized)) {
-            return cache[normalized]
+        val normalized = normalizeCacheKey(phoneNumber) ?: return null
+        cache[normalized]?.let { cached ->
+            return cached.takeUnless { it === noContactSentinel }
         }
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
@@ -75,11 +112,12 @@ object ContactHelper {
                     }
                 }
             }
+            // Never insert null into ConcurrentHashMap; store sentinel for misses.
+            cache[normalized] = details ?: noContactSentinel
         } catch (e: Exception) {
-            CallStateLogger.log("CONTACTS", "Error resolving contact: ${e.message}")
+            CallStateLogger.debug("CONTACTS", "Error resolving contact: ${e.javaClass.simpleName}")
         }
 
-        cache[normalized] = details
         return details
     }
 
@@ -119,7 +157,6 @@ object ContactHelper {
                     val number = if (numIdx != -1) cursor.getString(numIdx) else ""
                     val photo = if (photoIdx != -1) cursor.getString(photoIdx) else null
 
-                    // Deduplicate by contact id or name so each contact person appears only once in favourites
                     val dedupeKey = if (id.isNotBlank()) "id_$id" else name.trim().lowercase()
                     if (number.isNotBlank() && seen.add(dedupeKey)) {
                         list.add(ContactItem(id = id, name = name, phoneNumber = number, photoUri = photo, isStarred = true))
@@ -127,7 +164,7 @@ object ContactHelper {
                 }
             }
         } catch (e: Exception) {
-            CallStateLogger.log("CONTACTS", "Error querying starred contacts: ${e.message}")
+            CallStateLogger.debug("CONTACTS", "Error querying starred contacts: ${e.javaClass.simpleName}")
         }
         return list
     }
@@ -155,10 +192,12 @@ object ContactHelper {
                 ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI,
                 ContactsContract.CommonDataKinds.Phone.STARRED,
             )
-            val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+            val selection =
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR " +
+                    "${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
             val pattern = "%$trimmed%"
             val selectionArgs = arrayOf(pattern, pattern)
-            val sortOrder = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC LIMIT 50"
+            val sortOrder = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
 
             context.contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)?.use { cursor ->
                 val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
@@ -167,7 +206,7 @@ object ContactHelper {
                 val photoIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
                 val starIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.STARRED)
 
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && list.size < 50) {
                     val id = if (idIdx != -1) cursor.getString(idIdx) else ""
                     val name = if (nameIdx != -1) cursor.getString(nameIdx) else "Unknown"
                     val number = if (numIdx != -1) cursor.getString(numIdx) else ""
@@ -181,7 +220,7 @@ object ContactHelper {
                 }
             }
         } catch (e: Exception) {
-            CallStateLogger.log("CONTACTS", "Error searching contacts: ${e.message}")
+            CallStateLogger.debug("CONTACTS", "Error searching contacts: ${e.javaClass.simpleName}")
         }
         return list
     }

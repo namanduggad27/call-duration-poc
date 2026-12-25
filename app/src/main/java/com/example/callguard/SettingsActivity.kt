@@ -1,14 +1,21 @@
 package com.example.callguard
 
+import android.app.NotificationManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -17,19 +24,26 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Dedicated Settings Screen:
- * Allows user to configure custom Call Duration Limit (strictly capped at 3 hours)
- * and Snooze Duration with presets and unit selectors.
+ * Settings screen:
+ * - Global CallGuard protection toggle & emergency-call exclusion notice.
+ * - Android 14+ Full-Screen Intent permission link when disabled.
+ * - Strict overflow-safe validation for Call Duration Limit & Snooze Duration (never silently modifies input).
+ * - Excluded phone numbers manager.
  */
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var btnBack: ImageButton
+    private lateinit var swProtectionEnabled: SwitchCompat
+    private lateinit var tvProtectionSubtitle: TextView
+    private lateinit var btnFullScreenPermission: Button
+
     private lateinit var etLimitValue: EditText
     private lateinit var spnLimitUnit: Spinner
     private lateinit var tvLimitError: TextView
 
     private lateinit var etSnoozeValue: EditText
     private lateinit var spnSnoozeUnit: Spinner
+    private lateinit var tvSnoozeError: TextView
 
     private lateinit var tvWaitWindowLabel: TextView
     private lateinit var btnWindow15s: Button
@@ -38,6 +52,12 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var btnWindow60s: Button
 
     private lateinit var swVibration: SwitchCompat
+
+    private lateinit var etExcludeNumber: EditText
+    private lateinit var btnAddExcluded: Button
+    private lateinit var layoutExcludedList: LinearLayout
+    private lateinit var tvNoExcluded: TextView
+
     private lateinit var btnSave: Button
 
     // Quick presets
@@ -56,8 +76,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var btnPresetSnooze10m: Button
 
     private var selectedWindowSeconds = 30L
-    private val limitUnits = arrayOf("Minutes", "Hours", "Seconds")
-    private val snoozeUnits = arrayOf("Minutes", "Seconds")
+    private val limitUnits = arrayOf(DurationUnit.MINUTES, DurationUnit.HOURS, DurationUnit.SECONDS)
+    private val snoozeUnits = arrayOf(DurationUnit.MINUTES, DurationUnit.SECONDS)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,16 +88,27 @@ class SettingsActivity : AppCompatActivity() {
         setupSpinners()
         populateCurrentValues()
         setupListeners()
+        validateAll()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshFullScreenButton()
     }
 
     private fun bindViews() {
         btnBack = findViewById(R.id.btnBack)
+        swProtectionEnabled = findViewById(R.id.swProtectionEnabled)
+        tvProtectionSubtitle = findViewById(R.id.tvProtectionSubtitle)
+        btnFullScreenPermission = findViewById(R.id.btnFullScreenPermission)
+
         etLimitValue = findViewById(R.id.etLimitValue)
         spnLimitUnit = findViewById(R.id.spnLimitUnit)
         tvLimitError = findViewById(R.id.tvLimitError)
 
         etSnoozeValue = findViewById(R.id.etSnoozeValue)
         spnSnoozeUnit = findViewById(R.id.spnSnoozeUnit)
+        tvSnoozeError = findViewById(R.id.tvSnoozeError)
 
         tvWaitWindowLabel = findViewById(R.id.tvWaitWindowLabel)
         btnWindow15s = findViewById(R.id.btnWindow15s)
@@ -86,6 +117,12 @@ class SettingsActivity : AppCompatActivity() {
         btnWindow60s = findViewById(R.id.btnWindow60s)
 
         swVibration = findViewById(R.id.swVibration)
+
+        etExcludeNumber = findViewById(R.id.etExcludeNumber)
+        btnAddExcluded = findViewById(R.id.btnAddExcluded)
+        layoutExcludedList = findViewById(R.id.layoutExcludedList)
+        tvNoExcluded = findViewById(R.id.tvNoExcluded)
+
         btnSave = findViewById(R.id.btnSave)
 
         btnPresetLimit30s = findViewById(R.id.btnPresetLimit30s)
@@ -104,17 +141,26 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun setupSpinners() {
-        val limitAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, limitUnits)
+        val limitAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            limitUnits.map { it.label },
+        )
         spnLimitUnit.adapter = limitAdapter
 
-        val snoozeAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, snoozeUnits)
+        val snoozeAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            snoozeUnits.map { it.label },
+        )
         spnSnoozeUnit.adapter = snoozeAdapter
     }
 
     private fun populateCurrentValues() {
         val policy = CallPolicyRepository.getPolicy()
+        swProtectionEnabled.isChecked = policy.protectionEnabled
+        updateProtectionSubtitle(policy.protectionEnabled)
 
-        // Populate limit (default in minutes if divisible by 60)
         val limitSec = policy.maxDurationSeconds
         if (limitSec % 3600L == 0L && limitSec > 0) {
             etLimitValue.setText((limitSec / 3600L).toString())
@@ -127,7 +173,6 @@ class SettingsActivity : AppCompatActivity() {
             spnLimitUnit.setSelection(2) // Seconds
         }
 
-        // Populate snooze
         val snoozeSec = policy.snoozeDurationSeconds
         if (snoozeSec % 60L == 0L) {
             etSnoozeValue.setText((snoozeSec / 60L).toString())
@@ -137,31 +182,70 @@ class SettingsActivity : AppCompatActivity() {
             spnSnoozeUnit.setSelection(1) // Seconds
         }
 
-        // Window & vibration
         selectedWindowSeconds = policy.confirmationWindowSeconds
         updateWindowButtons(selectedWindowSeconds)
         swVibration.isChecked = policy.vibrationEnabled
+        renderExcludedNumbers(policy.excludedNumbers)
+        refreshFullScreenButton()
+    }
+
+    private fun refreshFullScreenButton() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val granted = nm?.canUseFullScreenIntent() == true
+            btnFullScreenPermission.visibility = if (granted) View.GONE else View.VISIBLE
+        } else {
+            btnFullScreenPermission.visibility = View.GONE
+        }
+    }
+
+    private fun updateProtectionSubtitle(enabled: Boolean) {
+        tvProtectionSubtitle.text = if (enabled) {
+            "Automatic call duration checks and auto-disconnect are ON"
+        } else {
+            "Protection is OFF — no calls will be monitored or auto-disconnected"
+        }
     }
 
     private fun setupListeners() {
         btnBack.setOnClickListener { finish() }
 
-        // Live validation for 3 hours hard cap
+        swProtectionEnabled.setOnCheckedChangeListener { _, isChecked ->
+            updateProtectionSubtitle(isChecked)
+        }
+
+        btnFullScreenPermission.setOnClickListener {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                        Uri.parse("package:$packageName"),
+                    )
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Open app notification settings to allow full-screen alerts", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                validateLimit()
+                validateAll()
             }
             override fun afterTextChanged(s: Editable?) {}
         }
         etLimitValue.addTextChangedListener(watcher)
+        etSnoozeValue.addTextChangedListener(watcher)
 
-        spnLimitUnit.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+        val spinnerListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                validateLimit()
+                validateAll()
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
+        spnLimitUnit.onItemSelectedListener = spinnerListener
+        spnSnoozeUnit.onItemSelectedListener = spinnerListener
 
         // Presets for limit
         btnPresetLimit30s.setOnClickListener { setLimit(30, 2) }
@@ -185,44 +269,129 @@ class SettingsActivity : AppCompatActivity() {
         btnWindow45s.setOnClickListener { updateWindowButtons(45L) }
         btnWindow60s.setOnClickListener { updateWindowButtons(60L) }
 
+        // Excluded numbers
+        btnAddExcluded.setOnClickListener {
+            val raw = etExcludeNumber.text.toString().trim()
+            if (CallPolicyRepository.addExcludedNumber(raw)) {
+                etExcludeNumber.setText("")
+                renderExcludedNumbers(CallPolicyRepository.getPolicy().excludedNumbers)
+                Toast.makeText(this, "Number added to exclusions", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Enter a valid phone number", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         btnSave.setOnClickListener { saveSettings() }
+    }
+
+    private fun renderExcludedNumbers(numbers: Set<String>) {
+        layoutExcludedList.removeAllViews()
+        if (numbers.isEmpty()) {
+            tvNoExcluded.visibility = View.VISIBLE
+            return
+        }
+        tvNoExcluded.visibility = View.GONE
+        val padH = (12 * resources.displayMetrics.density).toInt()
+        val padV = (8 * resources.displayMetrics.density).toInt()
+        val marginB = (6 * resources.displayMetrics.density).toInt()
+
+        for (num in numbers.sorted()) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_input_field)
+                setPadding(padH, padV, padH, padV)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = marginB }
+            }
+            val tv = TextView(this).apply {
+                text = PiiMasker.maskPhoneNumber(num)
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.cg_text_primary))
+                textSize = 14f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val removeBtn = TextView(this).apply {
+                text = "Remove"
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.cg_missed_call))
+                textSize = 13f
+                setPadding(padH, 0, 0, 0)
+                setOnClickListener {
+                    CallPolicyRepository.removeExcludedNumber(num)
+                    renderExcludedNumbers(CallPolicyRepository.getPolicy().excludedNumbers)
+                }
+            }
+            row.addView(tv)
+            row.addView(removeBtn)
+            layoutExcludedList.addView(row)
+        }
     }
 
     private fun setLimit(value: Long, unitIndex: Int) {
         etLimitValue.setText(value.toString())
         spnLimitUnit.setSelection(unitIndex)
-        validateLimit()
+        validateAll()
     }
 
     private fun setSnooze(value: Long, unitIndex: Int) {
         etSnoozeValue.setText(value.toString())
         spnSnoozeUnit.setSelection(unitIndex)
+        validateAll()
     }
 
-    private fun validateLimit(): Boolean {
-        val input = etLimitValue.text.toString().trim().toLongOrNull() ?: 0L
-        val unit = spnLimitUnit.selectedItemPosition // 0 = Minutes, 1 = Hours, 2 = Seconds
-        val seconds = when (unit) {
-            1 -> input * 3600L // Hours
-            0 -> input * 60L   // Minutes
-            else -> input      // Seconds
+    private fun validateAll(): Boolean {
+        val limitUnit = limitUnits.getOrNull(spnLimitUnit.selectedItemPosition)
+        val limitRes = CallPolicyRepository.validateLimitInput(etLimitValue.text.toString(), limitUnit)
+        val limitValid = when (limitRes) {
+            is ValidationResult.Valid -> {
+                tvLimitError.visibility = View.GONE
+                true
+            }
+            is ValidationResult.Invalid -> {
+                tvLimitError.text = limitRes.message
+                tvLimitError.visibility = View.VISIBLE
+                false
+            }
         }
 
-        if (seconds > CallPolicyRepository.MAX_ALLOWED_DURATION_SECONDS) {
-            tvLimitError.text = "⚠️ Limit cannot exceed 3 hours (180 minutes)!"
-            tvLimitError.visibility = View.VISIBLE
-            btnSave.isEnabled = false
-            return false
-        } else if (seconds < CallPolicyRepository.MIN_ALLOWED_DURATION_SECONDS && input > 0) {
-            tvLimitError.text = "⚠️ Minimum limit is 10 seconds."
-            tvLimitError.visibility = View.VISIBLE
-            btnSave.isEnabled = false
-            return false
-        } else {
-            tvLimitError.visibility = View.GONE
-            btnSave.isEnabled = true
-            return true
+        val snoozeUnit = snoozeUnits.getOrNull(spnSnoozeUnit.selectedItemPosition)
+        val snoozeRes = CallPolicyRepository.validateSnoozeInput(etSnoozeValue.text.toString(), snoozeUnit)
+        val snoozeValid = when (snoozeRes) {
+            is ValidationResult.Valid -> {
+                tvSnoozeError.visibility = View.GONE
+                true
+            }
+            is ValidationResult.Invalid -> {
+                tvSnoozeError.text = snoozeRes.message
+                tvSnoozeError.visibility = View.VISIBLE
+                false
+            }
         }
+
+        val windowValid = CallPolicyRepository.validateWindowSeconds(selectedWindowSeconds) is ValidationResult.Valid
+
+        val allValid = limitValid && snoozeValid && windowValid
+        btnSave.isEnabled = allValid
+        btnSave.alpha = if (allValid) 1.0f else 0.5f
+
+        val activeLimit = (limitRes as? ValidationResult.Valid)?.seconds
+        updateHighlight(btnPresetLimit30s, activeLimit == 30L)
+        updateHighlight(btnPresetLimit1m, activeLimit == 60L)
+        updateHighlight(btnPresetLimit5m, activeLimit == 300L)
+        updateHighlight(btnPresetLimit15m, activeLimit == 900L)
+        updateHighlight(btnPresetLimit30m, activeLimit == 1800L)
+        updateHighlight(btnPresetLimit1h, activeLimit == 3600L)
+        updateHighlight(btnPresetLimit3h, activeLimit == 10800L)
+
+        val activeSnooze = (snoozeRes as? ValidationResult.Valid)?.seconds
+        updateHighlight(btnPresetSnooze30s, activeSnooze == 30L)
+        updateHighlight(btnPresetSnooze1m, activeSnooze == 60L)
+        updateHighlight(btnPresetSnooze2m, activeSnooze == 120L)
+        updateHighlight(btnPresetSnooze5m, activeSnooze == 300L)
+        updateHighlight(btnPresetSnooze10m, activeSnooze == 600L)
+
+        return allValid
     }
 
     private fun updateWindowButtons(seconds: Long) {
@@ -236,36 +405,42 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun updateHighlight(btn: Button, isSelected: Boolean) {
-        btn.backgroundTintList = ContextCompat.getColorStateList(
-            this,
-            if (isSelected) android.R.color.holo_blue_dark else android.R.color.darker_gray,
+        btn.setBackgroundResource(
+            if (isSelected) R.drawable.bg_button_primary else R.drawable.bg_preset_chip,
+        )
+        btn.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (isSelected) R.color.cg_on_primary else R.color.cg_text_primary,
+            ),
         )
     }
 
     private fun saveSettings() {
-        if (!validateLimit()) return
+        val limitUnit = limitUnits.getOrNull(spnLimitUnit.selectedItemPosition)
+        val snoozeUnit = snoozeUnits.getOrNull(spnSnoozeUnit.selectedItemPosition)
 
-        val limitInput = etLimitValue.text.toString().trim().toLongOrNull() ?: 60L
-        val limitUnit = spnLimitUnit.selectedItemPosition
-        val limitSeconds = when (limitUnit) {
-            1 -> limitInput * 3600L
-            0 -> limitInput * 60L
-            else -> limitInput
-        }.coerceIn(CallPolicyRepository.MIN_ALLOWED_DURATION_SECONDS, CallPolicyRepository.MAX_ALLOWED_DURATION_SECONDS)
+        val limitRes = CallPolicyRepository.validateLimitInput(etLimitValue.text.toString(), limitUnit)
+        val snoozeRes = CallPolicyRepository.validateSnoozeInput(etSnoozeValue.text.toString(), snoozeUnit)
+        val windowRes = CallPolicyRepository.validateWindowSeconds(selectedWindowSeconds)
 
-        val snoozeInput = etSnoozeValue.text.toString().trim().toLongOrNull() ?: 60L
-        val snoozeUnit = spnSnoozeUnit.selectedItemPosition
-        val snoozeSeconds = when (snoozeUnit) {
-            0 -> snoozeInput * 60L
-            else -> snoozeInput
-        }.coerceIn(CallPolicyRepository.MIN_ALLOWED_SNOOZE_SECONDS, CallPolicyRepository.MAX_ALLOWED_SNOOZE_SECONDS)
+        if (limitRes !is ValidationResult.Valid ||
+            snoozeRes !is ValidationResult.Valid ||
+            windowRes !is ValidationResult.Valid
+        ) {
+            validateAll()
+            Toast.makeText(this, "Fix validation errors before saving", Toast.LENGTH_SHORT).show()
+            return
+        }
 
-        CallPolicyRepository.updateMaxDuration(limitSeconds)
-        CallPolicyRepository.updateSnoozeDuration(snoozeSeconds)
-        CallPolicyRepository.updateConfirmationWindow(selectedWindowSeconds)
+        // Save exact validated values — never silently modify user input.
+        CallPolicyRepository.setProtectionEnabled(swProtectionEnabled.isChecked)
+        CallPolicyRepository.updateMaxDuration(limitRes.seconds)
+        CallPolicyRepository.updateSnoozeDuration(snoozeRes.seconds)
+        CallPolicyRepository.updateConfirmationWindow(windowRes.seconds)
         CallPolicyRepository.setVibrationEnabled(swVibration.isChecked)
 
-        Toast.makeText(this, "Settings saved successfully", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
         finish()
     }
 }

@@ -1,8 +1,8 @@
 package com.example.callguard
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -16,25 +16,32 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Incoming and Ongoing Call Screen:
- * - Shows contact name (synced from Google/Device contacts) and phone number.
- * - In-Call Features: Speakerphone toggle, DTMF Keypad, Call Audio Recording.
- * - Shows incoming call UI with Answer / Decline buttons.
- * - Shows active call UI with duration timer, live call limit status, and End Call button.
- * - Shows urgent Presence Confirmation alert when threshold is reached with Snooze & Auto-disconnect.
+ * - Shows contact name & photo resolved asynchronously off the main thread.
+ * - Independent per-call session display, secondary hold/swap bar, and per-call protection toggle.
+ * - Dual-SIM selection dialog when Android requests account selection.
+ * - Strict confirmationId + sessionId snooze submission with feedback on expired/stale taps.
+ * - Honest recording guardrails (only reports success if MediaRecorder actually starts).
  */
 class CallActivity : AppCompatActivity() {
 
     private lateinit var tvCallStatusChip: TextView
+    private lateinit var bannerSecondaryCall: LinearLayout
+    private lateinit var tvSecondaryCallInfo: TextView
+    private lateinit var btnSwapCalls: Button
+    private lateinit var tvDisconnectFailure: TextView
+
     private lateinit var tvDirection: TextView
     private lateinit var ivAvatar: ImageView
     private lateinit var tvCallerName: TextView
@@ -52,12 +59,12 @@ class CallActivity : AppCompatActivity() {
     private lateinit var cardNextCheck: LinearLayout
     private lateinit var tvNextCheckPolicy: TextView
     private lateinit var tvNextCheckCountdown: TextView
+    private lateinit var btnToggleCallProtection: Button
 
     private lateinit var layoutIncomingActions: LinearLayout
     private lateinit var btnIncomingAnswer: ImageButton
     private lateinit var btnIncomingReject: ImageButton
 
-    // In-call action buttons
     private lateinit var layoutOngoingActions: LinearLayout
     private lateinit var btnSpeaker: ImageButton
     private lateinit var tvSpeakerLabel: TextView
@@ -67,12 +74,10 @@ class CallActivity : AppCompatActivity() {
     private lateinit var tvRecordLabel: TextView
     private lateinit var btnOngoingEndCall: ImageButton
 
-    // In-call dialpad overlay
     private lateinit var layoutInCallDialpad: LinearLayout
     private lateinit var btnHideInCallDialpad: Button
     private lateinit var tvDtmfDisplay: TextView
 
-    // POC diagnostics section
     private lateinit var tvTogglePocSection: TextView
     private lateinit var layoutPocSection: LinearLayout
     private lateinit var btnPocDisconnect: Button
@@ -82,15 +87,18 @@ class CallActivity : AppCompatActivity() {
 
     private var pocSectionExpanded = false
     private val dtmfSequence = StringBuilder()
+    private var simDialog: AlertDialog? = null
+    private var simDialogCallId: Int? = null
+    private var contactLookupJob: Job? = null
+    private var lastLookedUpNumber: String? = null
+    private var endCloseScheduled = false
 
     private val recordAudioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
-                val number = ActiveCallStore.state.value.primary?.phoneNumber
-                CallRecorder.startRecording(this, number)
-                Toast.makeText(this, "Call recording started", Toast.LENGTH_SHORT).show()
+                startRecordingSafely()
             } else {
-                Toast.makeText(this, "Microphone permission required to record calls", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Microphone permission required for recording", Toast.LENGTH_LONG).show()
             }
         }
 
@@ -127,8 +135,30 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        ActiveCallStore.setCallUiVisible(true)
+    }
+
+    override fun onStop() {
+        ActiveCallStore.setCallUiVisible(false)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        simDialog?.dismiss()
+        simDialog = null
+        contactLookupJob?.cancel()
+        super.onDestroy()
+    }
+
     private fun bindViews() {
         tvCallStatusChip = findViewById(R.id.tvCallStatusChip)
+        bannerSecondaryCall = findViewById(R.id.bannerSecondaryCall)
+        tvSecondaryCallInfo = findViewById(R.id.tvSecondaryCallInfo)
+        btnSwapCalls = findViewById(R.id.btnSwapCalls)
+        tvDisconnectFailure = findViewById(R.id.tvDisconnectFailure)
+
         tvDirection = findViewById(R.id.tvDirection)
         ivAvatar = findViewById(R.id.ivAvatar)
         tvCallerName = findViewById(R.id.tvCallerName)
@@ -146,6 +176,7 @@ class CallActivity : AppCompatActivity() {
         cardNextCheck = findViewById(R.id.cardNextCheck)
         tvNextCheckPolicy = findViewById(R.id.tvNextCheckPolicy)
         tvNextCheckCountdown = findViewById(R.id.tvNextCheckCountdown)
+        btnToggleCallProtection = findViewById(R.id.btnToggleCallProtection)
 
         layoutIncomingActions = findViewById(R.id.layoutIncomingActions)
         btnIncomingAnswer = findViewById(R.id.btnIncomingAnswer)
@@ -174,29 +205,51 @@ class CallActivity : AppCompatActivity() {
 
     private fun setupClicks() {
         btnIncomingAnswer.setOnClickListener {
-            ActiveCallStore.answer()
+            val primary = ActiveCallStore.state.value.primary
+            ActiveCallStore.answer(primary?.id)
         }
         btnIncomingReject.setOnClickListener {
-            ActiveCallStore.reject()
+            val primary = ActiveCallStore.state.value.primary
+            ActiveCallStore.reject(primary?.id)
         }
         btnOngoingEndCall.setOnClickListener {
-            CallRecorder.stopRecording()
-            ActiveCallStore.disconnectTest()
+            val primary = ActiveCallStore.state.value.primary
+            primary?.let { CallRecorder.stopRecordingForCall(it.callIdKey) }
+            ActiveCallStore.disconnectCall(primary?.id, TerminationReason.USER_ENDED)
         }
         btnSnooze.setOnClickListener {
-            ActiveCallStore.snooze()
+            val primary = ActiveCallStore.state.value.primary ?: return@setOnClickListener
+            val res = ActiveCallStore.snooze(
+                callId = primary.id,
+                sessionId = primary.session.sessionId,
+                confirmationId = primary.session.confirmationId,
+            )
+            if (res != SnoozeResult.ACCEPTED) {
+                Toast.makeText(this, "Confirmation no longer active", Toast.LENGTH_SHORT).show()
+            }
         }
         btnEndFromAlert.setOnClickListener {
-            CallRecorder.stopRecording()
-            ActiveCallStore.disconnectTest()
+            val primary = ActiveCallStore.state.value.primary
+            primary?.let { CallRecorder.stopRecordingForCall(it.callIdKey) }
+            ActiveCallStore.disconnectCall(primary?.id, TerminationReason.USER_ENDED)
         }
 
-        // Speaker Toggle
-        btnSpeaker.setOnClickListener {
-            ActiveCallStore.toggleSpeaker()
+        btnSwapCalls.setOnClickListener {
+            ActiveCallStore.swapCalls()
         }
 
-        // In-Call Keypad Toggle
+        btnToggleCallProtection.setOnClickListener {
+            val primary = ActiveCallStore.state.value.primary ?: return@setOnClickListener
+            if (primary.isEmergency) {
+                Toast.makeText(this, "Emergency calls are always excluded", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val nextEnabled = primary.perCallProtectionDisabled
+            ActiveCallStore.setCallProtectionEnabled(primary.id, nextEnabled)
+        }
+
+        btnSpeaker.setOnClickListener { ActiveCallStore.toggleSpeaker() }
+
         btnInCallKeypad.setOnClickListener {
             val showing = layoutInCallDialpad.visibility == View.VISIBLE
             layoutInCallDialpad.visibility = if (showing) View.GONE else View.VISIBLE
@@ -205,27 +258,25 @@ class CallActivity : AppCompatActivity() {
             layoutInCallDialpad.visibility = View.GONE
         }
 
-        // Call Recording Toggle
-        btnRecord.setOnClickListener {
-            toggleCallRecording()
-        }
+        btnRecord.setOnClickListener { toggleCallRecording() }
 
         tvTogglePocSection.setOnClickListener {
             pocSectionExpanded = !pocSectionExpanded
             layoutPocSection.visibility = if (pocSectionExpanded) View.VISIBLE else View.GONE
-            tvTogglePocSection.text = if (pocSectionExpanded) "POC Verification Controls ▲" else "POC Verification Controls ▼"
+            tvTogglePocSection.text = if (pocSectionExpanded) {
+                "POC Verification Controls ▲"
+            } else {
+                "POC Verification Controls ▼"
+            }
         }
 
         btnPocDisconnect.setOnClickListener {
-            CallRecorder.stopRecording()
-            ActiveCallStore.disconnectTest()
+            val primary = ActiveCallStore.state.value.primary
+            primary?.let { CallRecorder.stopRecordingForCall(it.callIdKey) }
+            ActiveCallStore.disconnectCall(primary?.id, TerminationReason.USER_ENDED)
         }
-        btnPocRemoteYes.setOnClickListener {
-            ActiveCallStore.setRemoteResult(true)
-        }
-        btnPocRemoteNo.setOnClickListener {
-            ActiveCallStore.setRemoteResult(false)
-        }
+        btnPocRemoteYes.setOnClickListener { ActiveCallStore.setRemoteResult(true) }
+        btnPocRemoteNo.setOnClickListener { ActiveCallStore.setRemoteResult(false) }
     }
 
     private fun setupDtmfDialpad() {
@@ -252,54 +303,93 @@ class CallActivity : AppCompatActivity() {
     private fun toggleCallRecording() {
         if (CallRecorder.isRecording.value) {
             val file = CallRecorder.stopRecording()
-            Toast.makeText(this, "Recording saved: ${file?.name ?: ""}", Toast.LENGTH_SHORT).show()
-        } else {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            if (file != null) {
+                Toast.makeText(this, "Recording saved: ${file.name}", Toast.LENGTH_SHORT).show()
             } else {
-                val number = ActiveCallStore.state.value.primary?.phoneNumber
-                val ok = CallRecorder.startRecording(this, number)
-                if (ok) {
-                    Toast.makeText(this, "Call recording started", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "Unable to start audio recording", Toast.LENGTH_SHORT).show()
-                }
+                Toast.makeText(this, "Recording stopped", Toast.LENGTH_SHORT).show()
             }
+            return
+        }
+
+        val prefs = getSharedPreferences("callguard_ui_prefs", Context.MODE_PRIVATE)
+        val acknowledged = prefs.getBoolean("recording_notice_ack", false)
+        if (!acknowledged) {
+            AlertDialog.Builder(this)
+                .setTitle("Call recording limitation")
+                .setMessage(
+                    "Android restricts direct capture of cellular call audio for third-party apps. " +
+                        "Recordings may capture only microphone audio, be silent, or fail depending on your device.",
+                )
+                .setPositiveButton("Continue") { _, _ ->
+                    prefs.edit().putBoolean("recording_notice_ack", true).apply()
+                    requestOrStartRecording()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else {
+            requestOrStartRecording()
+        }
+    }
+
+    private fun requestOrStartRecording() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            startRecordingSafely()
+        }
+    }
+
+    private fun startRecordingSafely() {
+        val callIdKey = ActiveCallStore.state.value.primary?.callIdKey
+        val ok = CallRecorder.startRecording(this, callIdKey)
+        if (ok) {
+            Toast.makeText(this, "Recording started", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Unable to start recording on this device", Toast.LENGTH_LONG).show()
         }
     }
 
     private fun renderSpeakerState(isSpeaker: Boolean) {
         if (isSpeaker) {
             btnSpeaker.setBackgroundResource(R.drawable.bg_in_call_action_active)
-            tvSpeakerLabel.setTextColor(Color.parseColor("#58A6FF"))
+            btnSpeaker.setColorFilter(ContextCompat.getColor(this, R.color.cg_on_primary))
+            tvSpeakerLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
         } else {
             btnSpeaker.setBackgroundResource(R.drawable.bg_in_call_action)
-            tvSpeakerLabel.setTextColor(Color.parseColor("#8B949E"))
+            btnSpeaker.setColorFilter(ContextCompat.getColor(this, R.color.cg_text_secondary))
+            tvSpeakerLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_text_secondary))
         }
     }
 
     private fun renderRecordingState(isRecording: Boolean) {
         if (isRecording) {
             btnRecord.setBackgroundResource(R.drawable.bg_in_call_action_record_active)
-            tvRecordLabel.setTextColor(Color.parseColor("#F85149"))
+            btnRecord.setColorFilter(ContextCompat.getColor(this, R.color.cg_on_primary))
+            tvRecordLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_missed_call))
             tvRecordLabel.text = "Recording"
             tvRecordingBadge.visibility = View.VISIBLE
         } else {
             btnRecord.setBackgroundResource(R.drawable.bg_in_call_action)
-            tvRecordLabel.setTextColor(Color.parseColor("#8B949E"))
+            btnRecord.setColorFilter(ContextCompat.getColor(this, R.color.cg_text_secondary))
+            tvRecordLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_text_secondary))
             tvRecordLabel.text = "Record"
             tvRecordingBadge.visibility = View.GONE
         }
     }
 
     private fun render(storeState: StoreState) {
+        maybeShowSimPicker(storeState)
+
         val primary = storeState.primary
         if (primary == null) {
             tvCallStatusChip.text = "CALL ENDED"
             tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
-            tvDirection.text = "Call dropped or ended"
+            tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+            bannerSecondaryCall.visibility = View.GONE
+            tvDisconnectFailure.visibility = View.GONE
+            tvDirection.text = "Call ended"
             ivBackgroundPhoto.visibility = View.GONE
             viewPhotoScrim.visibility = View.GONE
             resetAvatarToDefault()
@@ -308,18 +398,142 @@ class CallActivity : AppCompatActivity() {
             layoutInCallDialpad.visibility = View.GONE
             cardPresenceAlert.visibility = View.GONE
             cardNextCheck.visibility = View.GONE
-            lifecycleScope.launch {
-                delay(1500L)
-                if (ActiveCallStore.state.value.primary == null) {
-                    finish()
+            if (!endCloseScheduled) {
+                endCloseScheduled = true
+                lifecycleScope.launch {
+                    delay(1500L)
+                    if (ActiveCallStore.state.value.primary == null) {
+                        finish()
+                    } else {
+                        endCloseScheduled = false
+                    }
                 }
             }
             return
         }
+        endCloseScheduled = false
 
+        // Secondary call / hold bar
+        val secondary = storeState.secondary
+        if (secondary != null) {
+            bannerSecondaryCall.visibility = View.VISIBLE
+            val secLabel = ContactHelper.getCachedContact(secondary.phoneNumber)?.name
+                ?: secondary.phoneNumber
+                ?: "Call"
+            tvSecondaryCallInfo.text = "$secLabel • ${CallStateNames.state(secondary.state)}"
+        } else {
+            bannerSecondaryCall.visibility = View.GONE
+        }
+
+        // Disconnect failure banner
+        val failureMsg = primary.session.disconnectFailedMessage
+        if (!failureMsg.isNullOrBlank()) {
+            tvDisconnectFailure.text = failureMsg
+            tvDisconnectFailure.visibility = View.VISIBLE
+        } else {
+            tvDisconnectFailure.visibility = View.GONE
+        }
+
+        // Caller info (fast cache read + async IO refresh)
         val phone = primary.phoneNumber ?: "Unknown"
-        val contact = ContactHelper.getContact(this, phone)
+        applyContactDisplay(phone, ContactHelper.getCachedContact(phone))
+        if (lastLookedUpNumber != phone) {
+            lastLookedUpNumber = phone
+            contactLookupJob?.cancel()
+            contactLookupJob = lifecycleScope.launch {
+                val resolved = ContactHelper.getContactAsync(this@CallActivity, phone)
+                if (lastLookedUpNumber == phone) {
+                    applyContactDisplay(phone, resolved)
+                }
+            }
+        }
 
+        val simPart = primary.simAccountLabel?.let { " • $it" }.orEmpty()
+        tvDirection.text = "${CallStateNames.direction(primary.direction)} • Cellular$simPart"
+
+        val ringing = primary.state == Call.STATE_RINGING
+        if (ringing) {
+            tvCallStatusChip.text = "INCOMING CALL"
+            tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
+            tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+            layoutIncomingActions.visibility = View.VISIBLE
+            layoutOngoingActions.visibility = View.GONE
+            layoutInCallDialpad.visibility = View.GONE
+            cardPresenceAlert.visibility = View.GONE
+            cardNextCheck.visibility = View.GONE
+        } else {
+            layoutIncomingActions.visibility = View.GONE
+            layoutOngoingActions.visibility = View.VISIBLE
+
+            val session = primary.session
+            when {
+                storeState.roleLost -> {
+                    tvCallStatusChip.text = "PROTECTION INACTIVE"
+                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
+                    tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_missed_call))
+                    cardPresenceAlert.visibility = View.GONE
+                    cardNextCheck.visibility = View.GONE
+                }
+                primary.isEmergency -> {
+                    tvCallStatusChip.text = "EMERGENCY CALL"
+                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip_selected)
+                    tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_on_primary))
+                    cardPresenceAlert.visibility = View.GONE
+                    cardNextCheck.visibility = if (primary.state == Call.STATE_ACTIVE) View.VISIBLE else View.GONE
+                    btnToggleCallProtection.visibility = View.GONE
+                }
+                session.state == SessionState.WAITING_FOR_CONFIRMATION -> {
+                    tvCallStatusChip.text = "CALL LIMIT REACHED"
+                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip_selected)
+                    tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_on_primary))
+                    cardPresenceAlert.visibility = View.VISIBLE
+                    cardNextCheck.visibility = View.GONE
+
+                    val policy = CallPolicyRepository.getPolicy()
+                    val snoozeText = formatSeconds(policy.snoozeDurationSeconds)
+                    btnSnooze.text = "I'm Here (+$snoozeText)"
+                    tvPresenceCountdown.text = if (session.alertSuppressedNoSurface) {
+                        "Auto-disconnect paused (notifications blocked)"
+                    } else {
+                        "Auto-disconnect in ${session.confirmationRemainingSeconds}s"
+                    }
+                }
+                session.state == SessionState.HOLDING -> {
+                    tvCallStatusChip.text = "ON HOLD (TIMER PAUSED)"
+                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
+                    tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+                    cardPresenceAlert.visibility = View.GONE
+                    cardNextCheck.visibility = View.GONE
+                }
+                session.state == SessionState.SNOOZED -> {
+                    tvCallStatusChip.text = "SNOOZED (CHECK #${session.snoozeCount})"
+                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
+                    tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+                    cardPresenceAlert.visibility = View.GONE
+                    cardNextCheck.visibility = View.VISIBLE
+                    btnToggleCallProtection.visibility = View.VISIBLE
+                }
+                else -> {
+                    tvCallStatusChip.text = CallStateNames.state(primary.state)
+                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
+                    tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+                    cardPresenceAlert.visibility = View.GONE
+                    cardNextCheck.visibility = if (primary.state == Call.STATE_ACTIVE) View.VISIBLE else View.GONE
+                    btnToggleCallProtection.visibility = View.VISIBLE
+                }
+            }
+
+            if (primary.perCallProtectionDisabled) {
+                btnToggleCallProtection.text = "Resume timer for this call"
+            } else {
+                btnToggleCallProtection.text = "Pause timer for this call"
+            }
+        }
+
+        renderPocResults(storeState)
+    }
+
+    private fun applyContactDisplay(phone: String, contact: ContactHelper.ContactDetails?) {
         if (contact != null) {
             tvCallerName.text = contact.name
             tvCallerNumber.text = phone
@@ -331,6 +545,7 @@ class CallActivity : AppCompatActivity() {
                     ivBackgroundPhoto.visibility = View.VISIBLE
                     viewPhotoScrim.visibility = View.VISIBLE
 
+                    ivAvatar.clearColorFilter()
                     ivAvatar.setImageURI(photoUri)
                     ivAvatar.clipToOutline = true
                     ivAvatar.scaleType = ImageView.ScaleType.CENTER_CROP
@@ -352,55 +567,43 @@ class CallActivity : AppCompatActivity() {
             viewPhotoScrim.visibility = View.GONE
             resetAvatarToDefault()
         }
+    }
 
-        tvDirection.text = "${CallStateNames.direction(primary.direction)} • Cellular"
+    private fun maybeShowSimPicker(storeState: StoreState) {
+        val pendingCallId = storeState.pendingAccountCallId
+        val accounts = storeState.availableAccounts
+        if (pendingCallId == null || accounts.isEmpty()) {
+            simDialog?.dismiss()
+            simDialog = null
+            simDialogCallId = null
+            return
+        }
+        if (simDialog?.isShowing == true && simDialogCallId == pendingCallId) {
+            return
+        }
+        simDialog?.dismiss()
+        val labels = accounts.map { acc ->
+            val suffix = if (acc.isAvailable) "" else " (Unavailable)"
+            val sub = acc.subText?.let { " — $it" }.orEmpty()
+            "${acc.label}$sub$suffix"
+        }.toTypedArray()
 
-        val ringing = primary.state == Call.STATE_RINGING
-        if (ringing) {
-            tvCallStatusChip.text = "INCOMING CALL"
-            tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
-            layoutIncomingActions.visibility = View.VISIBLE
-            layoutOngoingActions.visibility = View.GONE
-            layoutInCallDialpad.visibility = View.GONE
-            cardPresenceAlert.visibility = View.GONE
-            cardNextCheck.visibility = View.GONE
-        } else {
-            layoutIncomingActions.visibility = View.GONE
-            layoutOngoingActions.visibility = View.VISIBLE
-
-            val session = storeState.session
-            when (session.state) {
-                SessionState.WAITING_FOR_CONFIRMATION -> {
-                    tvCallStatusChip.text = "⚠️ CALL LIMIT REACHED"
-                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip_selected)
-                    cardPresenceAlert.visibility = View.VISIBLE
-                    cardNextCheck.visibility = View.GONE
-
-                    val policy = CallPolicyRepository.getPolicy()
-                    val snoozeText = if (policy.snoozeDurationSeconds >= 60) {
-                        "${policy.snoozeDurationSeconds / 60}m"
-                    } else {
-                        "${policy.snoozeDurationSeconds}s"
-                    }
-                    btnSnooze.text = "I'm Here (Snooze +$snoozeText)"
-                    tvPresenceCountdown.text = "Auto-disconnect in ${session.confirmationRemainingSeconds}s"
-                }
-                SessionState.SNOOZED -> {
-                    tvCallStatusChip.text = "SNOOZED (CHECK #${session.snoozeCount})"
-                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
-                    cardPresenceAlert.visibility = View.GONE
-                    cardNextCheck.visibility = View.VISIBLE
-                }
-                else -> {
-                    tvCallStatusChip.text = CallStateNames.state(primary.state)
-                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
-                    cardPresenceAlert.visibility = View.GONE
-                    cardNextCheck.visibility = if (primary.state == Call.STATE_ACTIVE) View.VISIBLE else View.GONE
+        simDialogCallId = pendingCallId
+        simDialog = AlertDialog.Builder(this)
+            .setTitle("Choose SIM")
+            .setItems(labels) { _, which ->
+                val chosen = accounts.getOrNull(which) ?: return@setItems
+                if (!chosen.isAvailable) {
+                    Toast.makeText(this, "${chosen.label} is currently unavailable", Toast.LENGTH_SHORT).show()
+                } else {
+                    ActiveCallStore.selectPhoneAccount(pendingCallId, chosen.handle)
                 }
             }
-        }
-
-        renderPocResults(storeState)
+            .setNegativeButton("Cancel") { _, _ ->
+                ActiveCallStore.cancelAccountSelection(pendingCallId)
+            }
+            .setCancelable(false)
+            .show()
     }
 
     private fun renderTimers(storeState: StoreState) {
@@ -415,16 +618,28 @@ class CallActivity : AppCompatActivity() {
 
         if (CallRecorder.isRecording.value) {
             val recSec = CallRecorder.getRecordingDurationSeconds()
-            tvRecordingBadge.text = "🔴 REC %02d:%02d".format(recSec / 60, recSec % 60)
+            tvRecordingBadge.text = "REC %02d:%02d".format(recSec / 60, recSec % 60)
         }
 
+        val session = primary.session
         val policy = CallPolicyRepository.getPolicy()
-        val limitStr = formatSeconds(policy.maxDurationSeconds)
-        val snoozeStr = formatSeconds(policy.snoozeDurationSeconds)
-        tvNextCheckPolicy.text = "Limit: $limitStr | Snooze: $snoozeStr"
-
-        val remainSec = storeState.session.secondsUntilNextCheck
-        tvNextCheckCountdown.text = "Next presence check in: %02d:%02d".format(remainSec / 60, remainSec % 60)
+        when {
+            primary.isEmergency -> {
+                tvNextCheckPolicy.text = "Emergency call"
+                tvNextCheckCountdown.text = "Protection disabled"
+            }
+            !session.protectionEnabled -> {
+                tvNextCheckPolicy.text = "CallGuard protection paused"
+                tvNextCheckCountdown.text = "No automatic disconnect"
+            }
+            else -> {
+                val limitStr = formatSeconds(policy.maxDurationSeconds)
+                val snoozeStr = formatSeconds(policy.snoozeDurationSeconds)
+                tvNextCheckPolicy.text = "Limit: $limitStr | Snooze: $snoozeStr"
+                val remainSec = session.secondsUntilNextCheck
+                tvNextCheckCountdown.text = "Next presence check in: %02d:%02d".format(remainSec / 60, remainSec % 60)
+            }
+        }
     }
 
     private fun renderPocResults(storeState: StoreState) {
@@ -462,8 +677,9 @@ class CallActivity : AppCompatActivity() {
 
     private fun resetAvatarToDefault() {
         ivAvatar.setImageResource(R.drawable.ic_call)
+        ivAvatar.setColorFilter(ContextCompat.getColor(this, R.color.cg_primary))
         ivAvatar.scaleType = ImageView.ScaleType.FIT_CENTER
-        val pad = (18 * resources.displayMetrics.density).toInt()
+        val pad = (20 * resources.displayMetrics.density).toInt()
         ivAvatar.setPadding(pad, pad, pad, pad)
     }
 }
