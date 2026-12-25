@@ -57,12 +57,20 @@ class FavoritesAdapter(
             itemView.setOnClickListener { onContactClick(item.phoneNumber) }
         }
 
-        private val avatarTints = intArrayOf(
-            Color.parseColor("#D5E2F5"), // soft primary blue
-            Color.parseColor("#EDE0D4"), // warm sand
-            Color.parseColor("#D8E6F2"), // pale sky
-            Color.parseColor("#D7EBDF"), // soft mint
-            Color.parseColor("#E8DEF0"), // soft lavender
+        private val lightAvatarTints = intArrayOf(
+            Color.parseColor("#D5E2F5"),
+            Color.parseColor("#EDE0D4"),
+            Color.parseColor("#D8E6F2"),
+            Color.parseColor("#D7EBDF"),
+            Color.parseColor("#E8DEF0"),
+        )
+
+        private val darkAvatarTints = intArrayOf(
+            Color.parseColor("#1E3A5F"),
+            Color.parseColor("#3B2F2F"),
+            Color.parseColor("#1F3B4D"),
+            Color.parseColor("#1F3A31"),
+            Color.parseColor("#332944"),
         )
 
         private fun showInitials(name: String) {
@@ -71,8 +79,12 @@ class FavoritesAdapter(
             tvFavInitials.clipToOutline = true
             val initial = name.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
             tvFavInitials.text = initial
-            val index = (name.hashCode() and Int.MAX_VALUE) % avatarTints.size
-            tvFavInitials.backgroundTintList = ColorStateList.valueOf(avatarTints[index])
+            val isDark = (itemView.context.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val palette = if (isDark) darkAvatarTints else lightAvatarTints
+            val index = (name.hashCode() and Int.MAX_VALUE) % palette.size
+            tvFavInitials.backgroundTintList = ColorStateList.valueOf(palette[index])
         }
     }
 }

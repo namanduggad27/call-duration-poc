@@ -2,14 +2,18 @@ package com.example.callguard
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.telecom.Call
+import android.text.InputType
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -27,12 +31,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Incoming and Ongoing Call Screen:
- * - Shows contact name & photo resolved asynchronously off the main thread.
- * - Independent per-call session display, secondary hold/swap bar, and per-call protection toggle.
- * - Dual-SIM selection dialog when Android requests account selection.
- * - Strict confirmationId + sessionId snooze submission with feedback on expired/stale taps.
- * - Honest recording guardrails (only reports success if MediaRecorder actually starts).
+ * Incoming and Ongoing Call Screen (Phase 2B):
+ * - Mute/Unmute, Hold/Resume, API 29-34 Audio Output / Bluetooth picker.
+ * - Explicit callId Call Waiting (Hold & Answer, End & Answer, Decline, Quick SMS Reply).
+ * - Add Call (with automatic restore-from-hold on cancel) and Conference merge/split safety.
+ * - Quick SMS Reply gated by CAPABILITY_RESPOND_VIA_TEXT.
+ * - Per-call duration monitoring, Dual-SIM picker, disconnect failure banners, recording guardrails.
  */
 class CallActivity : AppCompatActivity() {
 
@@ -41,6 +45,14 @@ class CallActivity : AppCompatActivity() {
     private lateinit var tvSecondaryCallInfo: TextView
     private lateinit var btnSwapCalls: Button
     private lateinit var tvDisconnectFailure: TextView
+
+    private lateinit var cardCallWaiting: LinearLayout
+    private lateinit var tvCallWaitingTitle: TextView
+    private lateinit var tvCallWaitingCaller: TextView
+    private lateinit var btnWaitingDecline: Button
+    private lateinit var btnWaitingHoldAnswer: Button
+    private lateinit var btnWaitingEndAnswer: Button
+    private lateinit var btnWaitingMessage: Button
 
     private lateinit var tvDirection: TextView
     private lateinit var ivAvatar: ImageView
@@ -64,12 +76,20 @@ class CallActivity : AppCompatActivity() {
     private lateinit var layoutIncomingActions: LinearLayout
     private lateinit var btnIncomingAnswer: ImageButton
     private lateinit var btnIncomingReject: ImageButton
+    private lateinit var layoutIncomingReply: LinearLayout
+    private lateinit var btnIncomingReply: ImageButton
 
     private lateinit var layoutOngoingActions: LinearLayout
+    private lateinit var btnMute: ImageButton
+    private lateinit var tvMuteLabel: TextView
     private lateinit var btnSpeaker: ImageButton
     private lateinit var tvSpeakerLabel: TextView
     private lateinit var btnInCallKeypad: ImageButton
     private lateinit var tvKeypadLabel: TextView
+    private lateinit var btnHold: ImageButton
+    private lateinit var tvHoldLabel: TextView
+    private lateinit var btnAddOrMerge: ImageButton
+    private lateinit var tvAddOrMergeLabel: TextView
     private lateinit var btnRecord: ImageButton
     private lateinit var tvRecordLabel: TextView
     private lateinit var btnOngoingEndCall: ImageButton
@@ -92,6 +112,7 @@ class CallActivity : AppCompatActivity() {
     private var contactLookupJob: Job? = null
     private var lastLookedUpNumber: String? = null
     private var endCloseScheduled = false
+    private var addCallInFlight = false
 
     private val recordAudioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -100,6 +121,11 @@ class CallActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(this, "Microphone permission required for recording", Toast.LENGTH_LONG).show()
             }
+        }
+
+    private val bluetoothPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            showAudioOutputDialog(ActiveCallStore.audioRouting.value)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -120,7 +146,7 @@ class CallActivity : AppCompatActivity() {
                     ActiveCallStore.state.collect { render(it) }
                 }
                 launch {
-                    ActiveCallStore.isSpeakerOn.collect { renderSpeakerState(it) }
+                    ActiveCallStore.audioRouting.collect { renderAudioState(it) }
                 }
                 launch {
                     CallRecorder.isRecording.collect { renderRecordingState(it) }
@@ -159,6 +185,14 @@ class CallActivity : AppCompatActivity() {
         btnSwapCalls = findViewById(R.id.btnSwapCalls)
         tvDisconnectFailure = findViewById(R.id.tvDisconnectFailure)
 
+        cardCallWaiting = findViewById(R.id.cardCallWaiting)
+        tvCallWaitingTitle = findViewById(R.id.tvCallWaitingTitle)
+        tvCallWaitingCaller = findViewById(R.id.tvCallWaitingCaller)
+        btnWaitingDecline = findViewById(R.id.btnWaitingDecline)
+        btnWaitingHoldAnswer = findViewById(R.id.btnWaitingHoldAnswer)
+        btnWaitingEndAnswer = findViewById(R.id.btnWaitingEndAnswer)
+        btnWaitingMessage = findViewById(R.id.btnWaitingMessage)
+
         tvDirection = findViewById(R.id.tvDirection)
         ivAvatar = findViewById(R.id.ivAvatar)
         tvCallerName = findViewById(R.id.tvCallerName)
@@ -181,12 +215,20 @@ class CallActivity : AppCompatActivity() {
         layoutIncomingActions = findViewById(R.id.layoutIncomingActions)
         btnIncomingAnswer = findViewById(R.id.btnIncomingAnswer)
         btnIncomingReject = findViewById(R.id.btnIncomingReject)
+        layoutIncomingReply = findViewById(R.id.layoutIncomingReply)
+        btnIncomingReply = findViewById(R.id.btnIncomingReply)
 
         layoutOngoingActions = findViewById(R.id.layoutOngoingActions)
+        btnMute = findViewById(R.id.btnMute)
+        tvMuteLabel = findViewById(R.id.tvMuteLabel)
         btnSpeaker = findViewById(R.id.btnSpeaker)
         tvSpeakerLabel = findViewById(R.id.tvSpeakerLabel)
         btnInCallKeypad = findViewById(R.id.btnInCallKeypad)
         tvKeypadLabel = findViewById(R.id.tvKeypadLabel)
+        btnHold = findViewById(R.id.btnHold)
+        tvHoldLabel = findViewById(R.id.tvHoldLabel)
+        btnAddOrMerge = findViewById(R.id.btnAddOrMerge)
+        tvAddOrMergeLabel = findViewById(R.id.tvAddOrMergeLabel)
         btnRecord = findViewById(R.id.btnRecord)
         tvRecordLabel = findViewById(R.id.tvRecordLabel)
         btnOngoingEndCall = findViewById(R.id.btnOngoingEndCall)
@@ -205,13 +247,35 @@ class CallActivity : AppCompatActivity() {
 
     private fun setupClicks() {
         btnIncomingAnswer.setOnClickListener {
-            val primary = ActiveCallStore.state.value.primary
-            ActiveCallStore.answer(primary?.id)
+            ActiveCallStore.answer(ActiveCallStore.state.value.primary?.id)
         }
         btnIncomingReject.setOnClickListener {
-            val primary = ActiveCallStore.state.value.primary
-            ActiveCallStore.reject(primary?.id)
+            ActiveCallStore.reject(ActiveCallStore.state.value.primary?.id)
         }
+        btnIncomingReply.setOnClickListener {
+            ActiveCallStore.state.value.primary?.let { showQuickSmsDialog(it) }
+        }
+
+        // Call waiting explicit-callId actions
+        btnWaitingDecline.setOnClickListener {
+            ActiveCallStore.state.value.waitingIncomingCall?.let { ActiveCallStore.reject(it.id) }
+        }
+        btnWaitingHoldAnswer.setOnClickListener {
+            val st = ActiveCallStore.state.value
+            val active = st.primary ?: return@setOnClickListener
+            val waiting = st.waitingIncomingCall ?: return@setOnClickListener
+            ActiveCallStore.holdAndAnswer(active.id, waiting.id)
+        }
+        btnWaitingEndAnswer.setOnClickListener {
+            val st = ActiveCallStore.state.value
+            val active = st.primary ?: return@setOnClickListener
+            val waiting = st.waitingIncomingCall ?: return@setOnClickListener
+            ActiveCallStore.endAndAnswer(active.id, waiting.id)
+        }
+        btnWaitingMessage.setOnClickListener {
+            ActiveCallStore.state.value.waitingIncomingCall?.let { showQuickSmsDialog(it) }
+        }
+
         btnOngoingEndCall.setOnClickListener {
             val primary = ActiveCallStore.state.value.primary
             primary?.let { CallRecorder.stopRecordingForCall(it.callIdKey) }
@@ -234,9 +298,7 @@ class CallActivity : AppCompatActivity() {
             ActiveCallStore.disconnectCall(primary?.id, TerminationReason.USER_ENDED)
         }
 
-        btnSwapCalls.setOnClickListener {
-            ActiveCallStore.swapCalls()
-        }
+        btnSwapCalls.setOnClickListener { ActiveCallStore.swapCalls() }
 
         btnToggleCallProtection.setOnClickListener {
             val primary = ActiveCallStore.state.value.primary ?: return@setOnClickListener
@@ -244,19 +306,50 @@ class CallActivity : AppCompatActivity() {
                 Toast.makeText(this, "Emergency calls are always excluded", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val nextEnabled = primary.perCallProtectionDisabled
-            ActiveCallStore.setCallProtectionEnabled(primary.id, nextEnabled)
+            if (primary.isConference) {
+                Toast.makeText(this, "Protection is paused during conference calls", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            ActiveCallStore.setCallProtectionEnabled(primary.id, primary.perCallProtectionDisabled)
         }
 
-        btnSpeaker.setOnClickListener { ActiveCallStore.toggleSpeaker() }
+        btnMute.setOnClickListener { ActiveCallStore.toggleMute() }
+
+        btnSpeaker.setOnClickListener {
+            val routing = ActiveCallStore.audioRouting.value
+            if (routing.hasMultipleOutputs) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    routing.options.any { it.kind == AudioOutputKind.BLUETOOTH } &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    showAudioOutputDialog(routing)
+                }
+            } else {
+                ActiveCallStore.toggleSpeaker()
+            }
+        }
+
+        btnHold.setOnClickListener {
+            val primary = ActiveCallStore.state.value.primary ?: return@setOnClickListener
+            if (primary.state != Call.STATE_HOLDING && !primary.canHold) {
+                Toast.makeText(this, "Hold is not supported for this call", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            ActiveCallStore.toggleHold(primary.id)
+        }
+
+        btnAddOrMerge.setOnClickListener {
+            handleAddOrMergeClick(ActiveCallStore.state.value)
+        }
 
         btnInCallKeypad.setOnClickListener {
             val showing = layoutInCallDialpad.visibility == View.VISIBLE
             layoutInCallDialpad.visibility = if (showing) View.GONE else View.VISIBLE
         }
-        btnHideInCallDialpad.setOnClickListener {
-            layoutInCallDialpad.visibility = View.GONE
-        }
+        btnHideInCallDialpad.setOnClickListener { layoutInCallDialpad.visibility = View.GONE }
 
         btnRecord.setOnClickListener { toggleCallRecording() }
 
@@ -277,6 +370,155 @@ class CallActivity : AppCompatActivity() {
         }
         btnPocRemoteYes.setOnClickListener { ActiveCallStore.setRemoteResult(true) }
         btnPocRemoteNo.setOnClickListener { ActiveCallStore.setRemoteResult(false) }
+    }
+
+    private fun handleAddOrMergeClick(storeState: StoreState) {
+        val primary = storeState.primary ?: return
+        // 1. Existing conference supporting mergeConference()
+        if (primary.canMergeConference) {
+            ActiveCallStore.mergeConference(primary.id)
+            return
+        }
+        // 2. Two conferenceable calls -> call.conference(otherCall)
+        val confPartnerId = primary.conferenceableCallIds.firstOrNull()
+        if (confPartnerId != null) {
+            ActiveCallStore.combineConference(primary.id, confPartnerId)
+            return
+        }
+        // 3. Otherwise offer Add Call (checked strictly via InCallService.canAddCall() + guards)
+        val canAdd = canOfferAddCall(
+            telecomCanAddCall = POCInCallService.canAddAnotherCall(),
+            activeCallState = primary.state,
+            hasHoldCapability = primary.canHold,
+            totalCallCount = storeState.calls.size,
+            isEmergencyCall = primary.isEmergency,
+            hasPendingPlacement = addCallInFlight,
+        )
+        if (!canAdd) {
+            Toast.makeText(this, "Cannot add another call right now", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showAddCallDialog(primary)
+    }
+
+    private fun showAddCallDialog(activeCall: CallView) {
+        val wasActive = activeCall.state == Call.STATE_ACTIVE
+        if (wasActive) {
+            ActiveCallStore.holdCall(activeCall.id)
+        }
+
+        val input = EditText(this).apply {
+            hint = "Enter phone number"
+            inputType = InputType.TYPE_CLASS_PHONE
+            setPadding(48, 32, 48, 32)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add call")
+            .setView(input)
+            .setPositiveButton("Call") { _, _ ->
+                val num = input.text.toString().trim()
+                if (num.isEmpty()) {
+                    if (wasActive) ActiveCallStore.restoreHeldCall(activeCall.id)
+                    return@setPositiveButton
+                }
+                addCallInFlight = true
+                val res = CallPlacementController.placeCall(this, num)
+                addCallInFlight = false
+                if (res !is PlacementResult.HandedOffToTelecom) {
+                    Toast.makeText(this, "Could not add call", Toast.LENGTH_SHORT).show()
+                    if (wasActive) ActiveCallStore.restoreHeldCall(activeCall.id)
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                // Restore previously active call if user cancelled Add Call.
+                if (wasActive) ActiveCallStore.restoreHeldCall(activeCall.id)
+            }
+            .setOnCancelListener {
+                if (wasActive) ActiveCallStore.restoreHeldCall(activeCall.id)
+            }
+            .show()
+    }
+
+    private fun showAudioOutputDialog(routing: AudioRoutingState) {
+        if (routing.options.isEmpty()) {
+            ActiveCallStore.toggleSpeaker()
+            return
+        }
+        val labels = routing.options.map { opt ->
+            if (opt.isActive) "${opt.label} (Active)" else opt.label
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Audio output")
+            .setItems(labels) { _, which ->
+                val selected = routing.options.getOrNull(which) ?: return@setItems
+                ActiveCallStore.selectAudioOption(selected)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showQuickSmsDialog(ringingCall: CallView) {
+        val number = ringingCall.phoneNumber
+        val canRejectViaText = canQuickReplyViaText(
+            ringingCall.state,
+            ringingCall.canRespondViaText,
+            number,
+        )
+        if (!canRejectViaText || number.isNullOrBlank()) {
+            Toast.makeText(this, "Quick reply is not available for this call", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val replies = arrayOf(
+            "Can't talk right now.",
+            "I'll call you back soon.",
+            "In a meeting — please text.",
+            "Custom message…",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Reply with message")
+            .setItems(replies) { _, which ->
+                if (which == replies.lastIndex) {
+                    showCustomSmsDialog(ringingCall.id, number)
+                } else {
+                    sendQuickReplyOrFallback(ringingCall.id, number, replies[which])
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showCustomSmsDialog(callId: Int, number: String) {
+        val input = EditText(this).apply {
+            hint = "Write a quick reply…"
+            setPadding(48, 32, 48, 32)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Custom reply")
+            .setView(input)
+            .setPositiveButton("Send") { _, _ ->
+                val msg = input.text.toString().trim()
+                if (msg.isNotEmpty()) {
+                    sendQuickReplyOrFallback(callId, number, msg)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun sendQuickReplyOrFallback(callId: Int, number: String, message: String) {
+        val accepted = ActiveCallStore.rejectWithMessage(callId, message)
+        if (!accepted) {
+            // Fallback opens SMS composer — never claim "Message sent".
+            try {
+                val sms = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$number")).apply {
+                    putExtra("sms_body", message)
+                }
+                startActivity(sms)
+                Toast.makeText(this, "Opened SMS app to send reply", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+                Toast.makeText(this, "Unable to open SMS app", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun setupDtmfDialpad() {
@@ -351,15 +593,46 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderSpeakerState(isSpeaker: Boolean) {
-        if (isSpeaker) {
-            btnSpeaker.setBackgroundResource(R.drawable.bg_in_call_action_active)
-            btnSpeaker.setColorFilter(ContextCompat.getColor(this, R.color.cg_on_primary))
-            tvSpeakerLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+    private fun renderAudioState(routing: AudioRoutingState) {
+        // Mute button (updated strictly from Telecom-confirmed state)
+        if (routing.isMuted) {
+            btnMute.setImageResource(R.drawable.ic_mic_off)
+            btnMute.setBackgroundResource(R.drawable.bg_in_call_action_active)
+            btnMute.setColorFilter(ContextCompat.getColor(this, R.color.cg_on_primary))
+            tvMuteLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+            tvMuteLabel.text = "Muted"
         } else {
-            btnSpeaker.setBackgroundResource(R.drawable.bg_in_call_action)
-            btnSpeaker.setColorFilter(ContextCompat.getColor(this, R.color.cg_text_secondary))
-            tvSpeakerLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_text_secondary))
+            btnMute.setImageResource(R.drawable.ic_mic)
+            btnMute.setBackgroundResource(R.drawable.bg_in_call_action)
+            btnMute.setColorFilter(ContextCompat.getColor(this, R.color.cg_text_secondary))
+            tvMuteLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_text_secondary))
+            tvMuteLabel.text = "Mute"
+        }
+
+        // Audio Output / Speaker / Bluetooth button
+        val active = routing.activeOption
+        when (active?.kind) {
+            AudioOutputKind.BLUETOOTH -> {
+                btnSpeaker.setImageResource(R.drawable.ic_bluetooth)
+                btnSpeaker.setBackgroundResource(R.drawable.bg_in_call_action_active)
+                btnSpeaker.setColorFilter(ContextCompat.getColor(this, R.color.cg_on_primary))
+                tvSpeakerLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+                tvSpeakerLabel.text = "Bluetooth"
+            }
+            AudioOutputKind.SPEAKER -> {
+                btnSpeaker.setImageResource(R.drawable.ic_speaker)
+                btnSpeaker.setBackgroundResource(R.drawable.bg_in_call_action_active)
+                btnSpeaker.setColorFilter(ContextCompat.getColor(this, R.color.cg_on_primary))
+                tvSpeakerLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+                tvSpeakerLabel.text = "Speaker"
+            }
+            else -> {
+                btnSpeaker.setImageResource(R.drawable.ic_speaker)
+                btnSpeaker.setBackgroundResource(R.drawable.bg_in_call_action)
+                btnSpeaker.setColorFilter(ContextCompat.getColor(this, R.color.cg_text_secondary))
+                tvSpeakerLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_text_secondary))
+                tvSpeakerLabel.text = if (routing.hasMultipleOutputs) "Audio" else "Speaker"
+            }
         }
     }
 
@@ -388,6 +661,7 @@ class CallActivity : AppCompatActivity() {
             tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
             tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
             bannerSecondaryCall.visibility = View.GONE
+            cardCallWaiting.visibility = View.GONE
             tvDisconnectFailure.visibility = View.GONE
             tvDirection.text = "Call ended"
             ivBackgroundPhoto.visibility = View.GONE
@@ -413,6 +687,20 @@ class CallActivity : AppCompatActivity() {
         }
         endCloseScheduled = false
 
+        // Call Waiting Card
+        val waiting = storeState.waitingIncomingCall
+        if (waiting != null) {
+            cardCallWaiting.visibility = View.VISIBLE
+            val wName = ContactHelper.getCachedContact(waiting.phoneNumber)?.name
+                ?: waiting.phoneNumber
+                ?: "Unknown"
+            tvCallWaitingCaller.text = wName
+            val canReply = canQuickReplyViaText(waiting.state, waiting.canRespondViaText, waiting.phoneNumber)
+            btnWaitingMessage.visibility = if (canReply) View.VISIBLE else View.GONE
+        } else {
+            cardCallWaiting.visibility = View.GONE
+        }
+
         // Secondary call / hold bar
         val secondary = storeState.secondary
         if (secondary != null) {
@@ -420,7 +708,7 @@ class CallActivity : AppCompatActivity() {
             val secLabel = ContactHelper.getCachedContact(secondary.phoneNumber)?.name
                 ?: secondary.phoneNumber
                 ?: "Call"
-            tvSecondaryCallInfo.text = "$secLabel • ${CallStateNames.state(secondary.state)}"
+            tvSecondaryCallInfo.text = "$secLabel • ${formatCallStateLabel(secondary.state)}"
         } else {
             bannerSecondaryCall.visibility = View.GONE
         }
@@ -435,15 +723,23 @@ class CallActivity : AppCompatActivity() {
         }
 
         // Caller info (fast cache read + async IO refresh)
-        val phone = primary.phoneNumber ?: "Unknown"
-        applyContactDisplay(phone, ContactHelper.getCachedContact(phone))
-        if (lastLookedUpNumber != phone) {
-            lastLookedUpNumber = phone
-            contactLookupJob?.cancel()
-            contactLookupJob = lifecycleScope.launch {
-                val resolved = ContactHelper.getContactAsync(this@CallActivity, phone)
-                if (lastLookedUpNumber == phone) {
-                    applyContactDisplay(phone, resolved)
+        val phone = if (primary.isConference) "Conference call" else primary.phoneNumber ?: "Unknown"
+        if (primary.isConference) {
+            tvCallerName.text = "Conference (${primary.childCallCount})"
+            tvCallerNumber.visibility = View.GONE
+            ivBackgroundPhoto.visibility = View.GONE
+            viewPhotoScrim.visibility = View.GONE
+            resetAvatarToDefault()
+        } else {
+            applyContactDisplay(phone, ContactHelper.getCachedContact(phone))
+            if (lastLookedUpNumber != phone) {
+                lastLookedUpNumber = phone
+                contactLookupJob?.cancel()
+                contactLookupJob = lifecycleScope.launch {
+                    val resolved = ContactHelper.getContactAsync(this@CallActivity, phone)
+                    if (lastLookedUpNumber == phone) {
+                        applyContactDisplay(phone, resolved)
+                    }
                 }
             }
         }
@@ -451,12 +747,14 @@ class CallActivity : AppCompatActivity() {
         val simPart = primary.simAccountLabel?.let { " • $it" }.orEmpty()
         tvDirection.text = "${CallStateNames.direction(primary.direction)} • Cellular$simPart"
 
-        val ringing = primary.state == Call.STATE_RINGING
+        val ringing = primary.state == Call.STATE_RINGING && waiting == null
         if (ringing) {
             tvCallStatusChip.text = "INCOMING CALL"
             tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
             tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
             layoutIncomingActions.visibility = View.VISIBLE
+            val canReply = canQuickReplyViaText(primary.state, primary.canRespondViaText, primary.phoneNumber)
+            layoutIncomingReply.visibility = if (canReply) View.VISIBLE else View.GONE
             layoutOngoingActions.visibility = View.GONE
             layoutInCallDialpad.visibility = View.GONE
             cardPresenceAlert.visibility = View.GONE
@@ -465,12 +763,54 @@ class CallActivity : AppCompatActivity() {
             layoutIncomingActions.visibility = View.GONE
             layoutOngoingActions.visibility = View.VISIBLE
 
+            // Hold button visual state
+            val isHeld = primary.state == Call.STATE_HOLDING
+            if (isHeld) {
+                btnHold.setBackgroundResource(R.drawable.bg_in_call_action_active)
+                btnHold.setColorFilter(ContextCompat.getColor(this, R.color.cg_on_primary))
+                tvHoldLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
+                tvHoldLabel.text = "Resume"
+            } else {
+                btnHold.setBackgroundResource(R.drawable.bg_in_call_action)
+                btnHold.setColorFilter(ContextCompat.getColor(this, R.color.cg_text_secondary))
+                tvHoldLabel.setTextColor(ContextCompat.getColor(this, R.color.cg_text_secondary))
+                tvHoldLabel.text = "Hold"
+            }
+            btnHold.alpha = if (isHeld || primary.canHold) 1.0f else 0.45f
+
+            // Add Call / Merge dynamic button
+            val showMerge = primary.canMergeConference || primary.conferenceableCallIds.isNotEmpty()
+            if (showMerge) {
+                btnAddOrMerge.setImageResource(R.drawable.ic_merge)
+                tvAddOrMergeLabel.text = "Merge"
+                btnAddOrMerge.alpha = 1.0f
+            } else {
+                btnAddOrMerge.setImageResource(R.drawable.ic_add_call)
+                tvAddOrMergeLabel.text = "Add call"
+                val canAdd = canOfferAddCall(
+                    telecomCanAddCall = POCInCallService.canAddAnotherCall(),
+                    activeCallState = primary.state,
+                    hasHoldCapability = primary.canHold,
+                    totalCallCount = storeState.calls.size,
+                    isEmergencyCall = primary.isEmergency,
+                    hasPendingPlacement = addCallInFlight,
+                )
+                btnAddOrMerge.alpha = if (canAdd) 1.0f else 0.45f
+            }
+
             val session = primary.session
             when {
                 storeState.roleLost -> {
                     tvCallStatusChip.text = "PROTECTION INACTIVE"
                     tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
                     tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_missed_call))
+                    cardPresenceAlert.visibility = View.GONE
+                    cardNextCheck.visibility = View.GONE
+                }
+                primary.isConference -> {
+                    tvCallStatusChip.text = "CONFERENCE • TIMER PAUSED"
+                    tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
+                    tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
                     cardPresenceAlert.visibility = View.GONE
                     cardNextCheck.visibility = View.GONE
                 }
@@ -514,7 +854,7 @@ class CallActivity : AppCompatActivity() {
                     btnToggleCallProtection.visibility = View.VISIBLE
                 }
                 else -> {
-                    tvCallStatusChip.text = CallStateNames.state(primary.state)
+                    tvCallStatusChip.text = formatCallStateLabel(primary.state, primary.session.terminationReason)
                     tvCallStatusChip.setBackgroundResource(R.drawable.bg_chip)
                     tvCallStatusChip.setTextColor(ContextCompat.getColor(this, R.color.cg_primary))
                     cardPresenceAlert.visibility = View.GONE
@@ -523,10 +863,10 @@ class CallActivity : AppCompatActivity() {
                 }
             }
 
-            if (primary.perCallProtectionDisabled) {
-                btnToggleCallProtection.text = "Resume timer for this call"
+            btnToggleCallProtection.text = if (primary.perCallProtectionDisabled) {
+                "Resume timer for this call"
             } else {
-                btnToggleCallProtection.text = "Pause timer for this call"
+                "Pause timer for this call"
             }
         }
 
@@ -624,6 +964,10 @@ class CallActivity : AppCompatActivity() {
         val session = primary.session
         val policy = CallPolicyRepository.getPolicy()
         when {
+            primary.isConference -> {
+                tvNextCheckPolicy.text = "Conference call"
+                tvNextCheckCountdown.text = "Auto-disconnect paused"
+            }
             primary.isEmergency -> {
                 tvNextCheckPolicy.text = "Emergency call"
                 tvNextCheckCountdown.text = "Protection disabled"

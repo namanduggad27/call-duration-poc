@@ -4,17 +4,61 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [CallRecordEntity::class],
-    version = 1,
-    exportSchema = false,
+    entities = [
+        CallRecordEntity::class,
+        SuppressedRecordEntity::class,
+        ContactSimPrefEntity::class,
+    ],
+    version = 2,
+    exportSchema = true,
 )
 abstract class CallGuardDatabase : RoomDatabase() {
     abstract fun callRecordDao(): CallRecordDao
 
     companion object {
         private const val DB_NAME = "callguard.db"
+
+        /**
+         * Preserves all v1 call_records rows and adds:
+         * - normalized_number + index
+         * - system_call_log_id + index
+         * - suppressed_records table
+         * - contact_sim_prefs table
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE call_records ADD COLUMN normalized_number TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE call_records ADD COLUMN system_call_log_id TEXT",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_call_records_normalized_number " +
+                        "ON call_records(normalized_number)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_call_records_system_call_log_id " +
+                        "ON call_records(system_call_log_id)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS suppressed_records (" +
+                        "record_key TEXT NOT NULL PRIMARY KEY, " +
+                        "suppressed_at INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS contact_sim_prefs (" +
+                        "normalized_number TEXT NOT NULL PRIMARY KEY, " +
+                        "account_component TEXT NOT NULL, " +
+                        "account_id TEXT NOT NULL, " +
+                        "account_label TEXT)",
+                )
+            }
+        }
 
         @Volatile
         private var instance: CallGuardDatabase? = null
@@ -25,7 +69,10 @@ abstract class CallGuardDatabase : RoomDatabase() {
                     context.applicationContext,
                     CallGuardDatabase::class.java,
                     DB_NAME,
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

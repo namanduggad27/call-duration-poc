@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Core Dark Palette -->
+    <color name="cg_background">#0F172A</color>
+    <color name="cg_surface">#1E242E</color>
+    <color name="cg_surface_secondary">#2A313D</color>
+    <color name="cg_border">#374151</color>
+
+    <color name="cg_primary">#5893C8</color>
+    <color name="cg_primary_light">#1E3A5F</color>
+
+    <color name="cg_text_primary">#F3F4F6</color>
+    <color name="cg_text_secondary">#A1A8B3</color>
+
+    <color name="cg_incoming_call">#22C55E</color>
+    <color name="cg_outgoing_call">#60A5FA</color>
+    <color name="cg_missed_call">#F87171</color>
+
+    <!-- Supporting Dark Theme Tones -->
+    <color name="cg_on_primary">#FFFFFF</color>
+    <color name="cg_warning_bg">#2B1717</color>
+    <color name="cg_scrim_start">#E60F172A</color>
+    <color name="cg_scrim_center">#B30F172A</color>
+    <color name="cg_scrim_end">#F50F172A</color>
+    <color name="cg_overlay_bg">#FA0F172A</color>
+</resources>

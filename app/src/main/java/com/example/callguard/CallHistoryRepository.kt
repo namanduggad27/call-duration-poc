@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import com.example.callguard.db.CallGuardDatabase
 import com.example.callguard.db.CallRecordDao
 import com.example.callguard.db.CallRecordEntity
+import com.example.callguard.db.SuppressedRecordEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,11 +21,11 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 
 /**
- * Facade over Room Database for structured call history persistence.
- * - Preserves legacy SharedPreferences JSON history via one-time idempotent migration.
- * - Guards system CallLog import behind ROLE_DIALER + READ_CALL_LOG permission checks.
- * - Tracks a clear-history watermark so deleted system calls do not reappear.
- * - Masks phone numbers before logging.
+ * Facade over Room Database v2 for structured call history persistence.
+ * - Preserves legacy JSON history via one-time idempotent migration.
+ * - Backfills normalized_number for upgraded v1 rows.
+ * - Uses identity-based deduplication (system_call_log_id + suppression table + time window).
+ * - Deleting a local record never alters Android's system CallLog.
  */
 object CallHistoryRepository {
     private const val PREFS_NAME = "callguard_history_prefs"
@@ -61,6 +62,7 @@ object CallHistoryRepository {
             val currentDao = dao ?: return
             repoScope.launch {
                 migrateLegacyJsonIfNeeded(currentDao)
+                backfillNormalizedNumbers(currentDao)
                 currentDao.observeAll().collect { entities ->
                     _historyFlow.value = entities.map { it.toDomain() }
                 }
@@ -93,6 +95,7 @@ object CallHistoryRepository {
         val lastClearedAt = prefs?.getLong(KEY_LAST_CLEARED_MS, 0L) ?: 0L
         repoScope.launch {
             try {
+                val suppressedKeys = currentDao.getAllSuppressedKeys().toHashSet()
                 val uri = CallLog.Calls.CONTENT_URI
                 val projection = arrayOf(
                     CallLog.Calls._ID,
@@ -120,6 +123,14 @@ object CallHistoryRepository {
                         if (date <= lastClearedAt) continue
 
                         val sysId = if (idIdx != -1) cursor.getString(idIdx) else date.toString()
+                        val recordKey = "sys_$sysId"
+                        if (suppressedKeys.contains(recordKey) || suppressedKeys.contains(sysId)) {
+                            continue
+                        }
+                        if (currentDao.findBySystemCallLogId(sysId) != null) {
+                            continue
+                        }
+
                         val rawNum = if (numIdx != -1) cursor.getString(numIdx) ?: "Unknown" else "Unknown"
                         val rawType = if (typeIdx != -1) cursor.getInt(typeIdx) else CallLog.Calls.INCOMING_TYPE
                         val duration = if (durIdx != -1) cursor.getLong(durIdx).coerceAtLeast(0L) else 0L
@@ -151,7 +162,7 @@ object CallHistoryRepository {
                         toInsert.add(
                             CallRecordEntity.fromDomain(
                                 CallRecord(
-                                    callId = "sys_$sysId",
+                                    callId = recordKey,
                                     phoneNumber = rawNum,
                                     callType = mappedType,
                                     startTimestamp = date,
@@ -162,6 +173,8 @@ object CallHistoryRepository {
                                     simAccount = null,
                                     snoozeCount = 0,
                                     protectionEnabled = false,
+                                    normalizedNumber = PiiMasker.normalizeDigits(rawNum),
+                                    systemCallLogId = sysId,
                                 ),
                             ),
                         )
@@ -196,6 +209,28 @@ object CallHistoryRepository {
         }
     }
 
+    /**
+     * Deletes a single call record from CallGuard's local DB ONLY and records a suppression key
+     * so future system CallLog syncs do not re-import it. Android's system CallLog is untouched.
+     */
+    fun deleteRecord(record: CallRecord) {
+        val currentDao = dao ?: return
+        val now = System.currentTimeMillis()
+        repoScope.launch {
+            try {
+                currentDao.deleteById(record.callId)
+                currentDao.suppressRecord(SuppressedRecordEntity(record.callId, now))
+                record.systemCallLogId?.let { sysId ->
+                    currentDao.suppressRecord(SuppressedRecordEntity(sysId, now))
+                    currentDao.suppressRecord(SuppressedRecordEntity("sys_$sysId", now))
+                }
+                CallStateLogger.log("HISTORY", "Deleted local call record")
+            } catch (e: Exception) {
+                CallStateLogger.log("HISTORY", "Failed deleting call record: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
     fun clear() {
         val currentDao = dao
         val now = System.currentTimeMillis()
@@ -203,7 +238,7 @@ object CallHistoryRepository {
         if (currentDao != null) {
             repoScope.launch {
                 currentDao.clearAll()
-                CallStateLogger.log("HISTORY", "Cleared call history")
+                CallStateLogger.log("HISTORY", "Cleared local call history")
             }
         } else {
             _historyFlow.value = emptyList()
@@ -238,12 +273,30 @@ object CallHistoryRepository {
         if (kotlin.math.abs(startA - startB) > windowMs) return false
         val sameNumber = numA == numB || PiiMasker.numbersMatch(numA, numB)
         if (!sameNumber) return false
-        if (typeA == typeB) return true
-        // Treat incoming vs missed/rejected with identical start & number as compatible only when exact match isn't required.
-        return false
+        return typeA == typeB
     }
 
-    // ---- Legacy JSON -> Room One-Time Migration --------------------------------------------
+    fun buildSuppressionKeys(record: CallRecord): Set<String> = buildSet {
+        add(record.callId)
+        record.systemCallLogId?.let {
+            add(it)
+            add("sys_$it")
+        }
+    }
+
+    // ---- Maintenance & Legacy Migration ----------------------------------------------------
+
+    private suspend fun backfillNormalizedNumbers(currentDao: CallRecordDao) {
+        try {
+            val missing = currentDao.getMissingNormalized()
+            for (entity in missing) {
+                val normalized = PiiMasker.normalizeDigits(entity.phoneNumber)
+                if (normalized.isNotEmpty()) {
+                    currentDao.upsert(entity.copy(normalizedNumber = normalized))
+                }
+            }
+        } catch (_: Exception) {}
+    }
 
     private suspend fun migrateLegacyJsonIfNeeded(currentDao: CallRecordDao) {
         val p = prefs ?: return
@@ -259,7 +312,7 @@ object CallHistoryRepository {
                 }
             } catch (e: Exception) {
                 CallStateLogger.log("HISTORY", "Legacy history migration error: ${e.javaClass.simpleName}")
-                return // Retry on next launch rather than losing records.
+                return
             }
         }
         p.edit()
@@ -297,6 +350,8 @@ object CallHistoryRepository {
                     simAccount = null,
                     snoozeCount = 0,
                     protectionEnabled = false,
+                    normalizedNumber = PiiMasker.normalizeDigits(phone),
+                    systemCallLogId = if (id.startsWith("sys_")) id.removePrefix("sys_") else null,
                 ),
             )
         }

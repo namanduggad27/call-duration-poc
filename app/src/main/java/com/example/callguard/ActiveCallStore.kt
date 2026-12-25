@@ -106,6 +106,13 @@ data class CallView(
     val isEmergency: Boolean = false,
     val simAccountLabel: String? = null,
     val perCallProtectionDisabled: Boolean = false,
+    val canHold: Boolean = false,
+    val canRespondViaText: Boolean = false,
+    val isConference: Boolean = false,
+    val canMergeConference: Boolean = false,
+    val canSeparateFromConference: Boolean = false,
+    val conferenceableCallIds: List<Int> = emptyList(),
+    val childCallCount: Int = 0,
 )
 
 data class StoreState(
@@ -121,6 +128,17 @@ data class StoreState(
     val primary: CallView?
         get() = PRIORITY.firstNotNullOfOrNull { s -> calls.firstOrNull { it.state == s } } ?: calls.firstOrNull()
 
+    /** Incoming ringing call arriving while another call is already active or held. */
+    val waitingIncomingCall: CallView?
+        get() {
+            val hasOngoing = calls.any {
+                it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING ||
+                    it.state == Call.STATE_DIALING || it.state == Call.STATE_CONNECTING
+            }
+            if (!hasOngoing) return null
+            return calls.firstOrNull { it.state == Call.STATE_RINGING }
+        }
+
     /** Primary call's session (convenience accessor for single-call UI views). */
     val session: CallSession
         get() = primary?.session ?: CallSession()
@@ -129,7 +147,8 @@ data class StoreState(
     val secondary: CallView?
         get() {
             val p = primary ?: return null
-            return calls.firstOrNull { it.id != p.id }
+            val waitingId = waitingIncomingCall?.id
+            return calls.firstOrNull { it.id != p.id && it.id != waitingId }
         }
 
     val hasAnyWaitingAlert: Boolean
@@ -395,6 +414,25 @@ fun resolveCallType(
     else -> CallType.UNKNOWN
 }
 
+/** Human-friendly connection/end label for CallActivity & ongoing notifications. */
+fun formatCallStateLabel(state: Int, reason: TerminationReason? = null): String = when (state) {
+    Call.STATE_SELECT_PHONE_ACCOUNT -> "Choose SIM…"
+    Call.STATE_CONNECTING -> "Connecting…"
+    Call.STATE_DIALING -> "Dialing…"
+    Call.STATE_RINGING -> "Incoming call"
+    Call.STATE_HOLDING -> "On hold (Timer paused)"
+    Call.STATE_DISCONNECTING -> "Ending call…"
+    Call.STATE_DISCONNECTED -> when (reason) {
+        TerminationReason.PRESENCE_TIMEOUT -> "Auto-ended"
+        TerminationReason.REJECTED -> "Declined"
+        TerminationReason.MISSED -> "Missed"
+        TerminationReason.CONNECTION_FAILED -> "Call failed"
+        else -> "Call ended"
+    }
+    Call.STATE_ACTIVE -> "Connected"
+    else -> CallStateNames.state(state)
+}
+
 /**
  * Process-wide holder of Telecom Call objects handed to us by [POCInCallService].
  * Serializes all state transitions and manages an independent [CallSession] per call.
@@ -430,6 +468,8 @@ object ActiveCallStore {
     private var availableAccounts: List<PhoneAccountOption> = emptyList()
     private var isCallUiVisible: Boolean = false
     private var canPostPresenceAlert: Boolean = true
+    private var pendingAnswerAfterHold: Pair<Int, Int>? = null // activeCallId to incomingCallId
+    private var pendingAnswerAfterEnd: Pair<Int, Int>? = null  // activeCallId to incomingCallId
     private var timerRunning = false
 
     private val tickerRunnable = object : Runnable {
@@ -448,8 +488,28 @@ object ActiveCallStore {
     private val _isSpeakerOn = MutableStateFlow(false)
     val isSpeakerOn: StateFlow<Boolean> = _isSpeakerOn.asStateFlow()
 
+    private val _audioRouting = MutableStateFlow(AudioRoutingState())
+    val audioRouting: StateFlow<AudioRoutingState> = _audioRouting.asStateFlow()
+
     fun updateSpeakerState(on: Boolean) {
         _isSpeakerOn.value = on
+    }
+
+    fun updateAudioRouting(routing: AudioRoutingState) {
+        _audioRouting.value = routing
+        _isSpeakerOn.value = routing.isSpeakerOn
+    }
+
+    fun updateMuteOnly(muted: Boolean) {
+        _audioRouting.value = _audioRouting.value.copy(isMuted = muted)
+    }
+
+    fun toggleMute() {
+        POCInCallService.setMutedState(!_audioRouting.value.isMuted)
+    }
+
+    fun selectAudioOption(option: AudioOption) {
+        POCInCallService.selectAudioOption(option)
     }
 
     fun setCallUiVisible(visible: Boolean) {
@@ -637,13 +697,14 @@ object ActiveCallStore {
         val reported = call.details?.callDirection ?: Call.Details.DIRECTION_UNKNOWN
         val phoneNum = extractNumber(call)
         val isEmergency = detectEmergency(call, phoneNum)
+        val isConf = isConferenceCall(call)
         val policy = CallPolicyRepository.getPolicy()
 
         synchronized(stateLock) {
             roleLost = !isRoleHeld
             val id = nextId++
             val callKey = UUID.randomUUID().toString()
-            val exempt = roleLost || CallPolicyRepository.isCallExempt(
+            val exempt = isConf || roleLost || CallPolicyRepository.isCallExempt(
                 phoneNumber = phoneNum,
                 isEmergency = isEmergency,
                 perCallProtectionDisabled = false,
@@ -728,16 +789,57 @@ object ActiveCallStore {
             if (newState == Call.STATE_DISCONNECTED) {
                 markTestEndedLocked(entry, "state=DISCONNECTED")
             }
+
+            val answerAfterHoldTarget = pendingAnswerAfterHold?.let { (heldId, waitingId) ->
+                if (entry.id == heldId && newState == Call.STATE_HOLDING) {
+                    pendingAnswerAfterHold = null
+                    waitingId
+                } else {
+                    null
+                }
+            }
+            val answerAfterEndTarget = pendingAnswerAfterEnd?.let { (endedId, waitingId) ->
+                if (entry.id == endedId && newState == Call.STATE_DISCONNECTED) {
+                    pendingAnswerAfterEnd = null
+                    waitingId
+                } else {
+                    null
+                }
+            }
+
+            // Safety rule: suspend presence auto-disconnect on conference calls.
+            if (isConferenceCall(entry.call)) {
+                entry.session = entry.session.copy(
+                    protectionEnabled = false,
+                    nextCheckAt = null,
+                    confirmationDeadline = null,
+                    confirmationId = null,
+                    confirmationRemainingSeconds = 0,
+                    secondsUntilNextCheck = 0,
+                    state = if (entry.session.state == SessionState.WAITING_FOR_CONFIRMATION) {
+                        SessionState.ACTIVE
+                    } else {
+                        entry.session.state
+                    },
+                )
+            }
+
             if (entries.none { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }) {
                 stopVibe = true
             }
             ensureTimerLocked()
+            if (answerAfterHoldTarget != null || answerAfterEndTarget != null) {
+                handler.post {
+                    answerAfterHoldTarget?.let { answer(it) }
+                    answerAfterEndTarget?.let { answer(it) }
+                }
+            }
         }
         if (stopVibe) CallVibrator.stop()
         publish()
     }
 
-    fun onCallRemoved(call: Call) {
+    fun onCallRemoved(call: Call): CallRecord? {
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
         val recordToSave: CallRecord?
@@ -745,7 +847,7 @@ object ActiveCallStore {
         var stopVibe = false
 
         synchronized(stateLock) {
-            val entry = findLocked(call) ?: return
+            val entry = findLocked(call) ?: return null
             callIdKey = entry.callIdKey
             CallStateLogger.log("CALL", "onCallRemoved #${entry.id}")
             markTestEndedLocked(entry, "onCallRemoved")
@@ -794,17 +896,29 @@ object ActiveCallStore {
                 pendingAccountCallId = null
                 availableAccounts = emptyList()
             }
+            val answerAfterEndTarget = pendingAnswerAfterEnd?.let { (endedId, waitingId) ->
+                if (entry.id == endedId) {
+                    pendingAnswerAfterEnd = null
+                    waitingId
+                } else {
+                    null
+                }
+            }
             entries.remove(entry)
             if (entries.none { it.session.state == SessionState.WAITING_FOR_CONFIRMATION }) {
                 stopVibe = true
             }
             ensureTimerLocked()
+            if (answerAfterEndTarget != null) {
+                handler.post { answer(answerAfterEndTarget) }
+            }
         }
 
         CallRecorder.stopRecordingForCall(callIdKey)
         if (stopVibe) CallVibrator.stop()
         recordToSave?.let { CallHistoryRepository.addRecord(it) }
         publish()
+        return recordToSave
     }
 
     // ---- Dual-SIM Account Selection -------------------------------------------------------
@@ -972,7 +1086,8 @@ object ActiveCallStore {
             val canPresentAlert = isCallUiVisible || canPostPresenceAlert
             for (entry in entries) {
                 if (entry.state != Call.STATE_ACTIVE) continue
-                val exempt = roleLost || CallPolicyRepository.isCallExempt(
+                val isConf = isConferenceCall(entry.call)
+                val exempt = isConf || roleLost || CallPolicyRepository.isCallExempt(
                     entry.phoneNumber,
                     entry.isEmergency,
                     entry.perCallProtectionDisabled,
@@ -1101,6 +1216,148 @@ object ActiveCallStore {
             call.reject(false, null)
         } catch (e: Exception) {
             CallStateLogger.log("ACTION", "reject() failed on #$id: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Rejects a ringing call with a Quick SMS reply ONLY when Telecom advertises
+     * CAPABILITY_RESPOND_VIA_TEXT and a valid phone number exists.
+     */
+    fun rejectWithMessage(callId: Int, message: String): Boolean {
+        val call: Call
+        synchronized(stateLock) {
+            val e = entries.firstOrNull { it.id == callId } ?: return false
+            val hasCap = hasCapability(e.call, Call.Details.CAPABILITY_RESPOND_VIA_TEXT)
+            if (!canQuickReplyViaText(e.state, hasCap, e.phoneNumber)) {
+                return false
+            }
+            e.session = e.session.copy(pendingTerminationReason = TerminationReason.REJECTED)
+            call = e.call
+        }
+        return try {
+            CallStateLogger.log("ACTION", "rejectWithMessage() on #$callId")
+            call.reject(true, message)
+            true
+        } catch (e: Exception) {
+            CallStateLogger.log("ACTION", "rejectWithMessage() failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    fun holdCall(callId: Int) {
+        val call = synchronized(stateLock) { entries.firstOrNull { it.id == callId }?.call } ?: return
+        try {
+            CallStateLogger.log("ACTION", "hold() on #$callId")
+            call.hold()
+        } catch (e: Exception) {
+            CallStateLogger.log("ACTION", "hold() failed on #$callId: ${e.javaClass.simpleName}")
+        }
+    }
+
+    fun unholdCall(callId: Int) {
+        val call = synchronized(stateLock) { entries.firstOrNull { it.id == callId }?.call } ?: return
+        try {
+            CallStateLogger.log("ACTION", "unhold() on #$callId")
+            call.unhold()
+        } catch (e: Exception) {
+            CallStateLogger.log("ACTION", "unhold() failed on #$callId: ${e.javaClass.simpleName}")
+        }
+    }
+
+    fun toggleHold(callId: Int) {
+        val state = synchronized(stateLock) { entries.firstOrNull { it.id == callId }?.state } ?: return
+        if (state == Call.STATE_HOLDING) unholdCall(callId) else holdCall(callId)
+    }
+
+    /** Restores a call that was held specifically for an Add Call operation that got cancelled. */
+    fun restoreHeldCall(callId: Int) {
+        val shouldUnhold = synchronized(stateLock) {
+            entries.firstOrNull { it.id == callId }?.state == Call.STATE_HOLDING
+        }
+        if (shouldUnhold) unholdCall(callId)
+    }
+
+    /**
+     * Explicit call-waiting sequence:
+     * 1. Request hold on [activeCallId].
+     * 2. Wait for Telecom confirmation (STATE_HOLDING).
+     * 3. Answer [incomingCallId].
+     */
+    fun holdAndAnswer(activeCallId: Int, incomingCallId: Int) {
+        val activeCall: Call
+        synchronized(stateLock) {
+            val active = entries.firstOrNull { it.id == activeCallId } ?: return
+            if (entries.none { it.id == incomingCallId && it.state == Call.STATE_RINGING }) return
+            pendingAnswerAfterHold = activeCallId to incomingCallId
+            activeCall = active.call
+        }
+        CallStateLogger.log("ACTION", "holdAndAnswer(hold=#$activeCallId, answer=#$incomingCallId)")
+        try {
+            activeCall.hold()
+        } catch (e: Exception) {
+            synchronized(stateLock) { pendingAnswerAfterHold = null }
+            CallStateLogger.log("ACTION", "holdAndAnswer hold failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Explicit call-waiting sequence:
+     * 1. Disconnect [activeCallId].
+     * 2. Wait for Telecom confirmation (STATE_DISCONNECTED / onCallRemoved).
+     * 3. Answer [incomingCallId].
+     */
+    fun endAndAnswer(activeCallId: Int, incomingCallId: Int) {
+        synchronized(stateLock) {
+            if (entries.none { it.id == activeCallId }) return
+            if (entries.none { it.id == incomingCallId && it.state == Call.STATE_RINGING }) return
+            pendingAnswerAfterEnd = activeCallId to incomingCallId
+        }
+        CallStateLogger.log("ACTION", "endAndAnswer(end=#$activeCallId, answer=#$incomingCallId)")
+        disconnectCall(activeCallId, TerminationReason.USER_ENDED)
+    }
+
+    /** Combine two conferenceable calls using call.conference(otherCall). */
+    fun combineConference(callId: Int, otherCallId: Int) {
+        val pair = synchronized(stateLock) {
+            val first = entries.firstOrNull { it.id == callId }?.call ?: return@synchronized null
+            val second = entries.firstOrNull { it.id == otherCallId }?.call ?: return@synchronized null
+            first to second
+        } ?: return
+        try {
+            CallStateLogger.log("CONF", "call.conference(#$callId, #$otherCallId)")
+            pair.first.conference(pair.second)
+        } catch (e: Exception) {
+            CallStateLogger.log("CONF", "conference() failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** Merge calls within an existing conference using call.mergeConference(). */
+    fun mergeConference(callId: Int) {
+        val call = synchronized(stateLock) {
+            val e = entries.firstOrNull { it.id == callId } ?: return@synchronized null
+            if (!hasCapability(e.call, Call.Details.CAPABILITY_MERGE_CONFERENCE)) return@synchronized null
+            e.call
+        } ?: return
+        try {
+            CallStateLogger.log("CONF", "call.mergeConference(#$callId)")
+            call.mergeConference()
+        } catch (e: Exception) {
+            CallStateLogger.log("CONF", "mergeConference() failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** Separate a participant using call.splitFromConference(). */
+    fun splitFromConference(callId: Int) {
+        val call = synchronized(stateLock) {
+            val e = entries.firstOrNull { it.id == callId } ?: return@synchronized null
+            if (!hasCapability(e.call, Call.Details.CAPABILITY_SEPARATE_FROM_CONFERENCE)) return@synchronized null
+            e.call
+        } ?: return
+        try {
+            CallStateLogger.log("CONF", "call.splitFromConference(#$callId)")
+            call.splitFromConference()
+        } catch (e: Exception) {
+            CallStateLogger.log("CONF", "splitFromConference() failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -1311,21 +1568,50 @@ object ActiveCallStore {
     @Suppress("DEPRECATION")
     private fun stateOf(call: Call): Int = call.state
 
+    private fun isConferenceCall(call: Call): Boolean = try {
+        call.details?.hasProperty(Call.Details.PROPERTY_CONFERENCE) == true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun hasCapability(call: Call, capability: Int): Boolean = try {
+        call.details?.can(capability) == true
+    } catch (_: Exception) {
+        false
+    }
+
     private fun publish() {
         val snapshot = synchronized(stateLock) {
             StoreState(
-                calls = entries.map {
+                calls = entries.map { entry ->
+                    val confableIds = try {
+                        entry.call.conferenceableCalls.mapNotNull { c -> findLocked(c)?.id }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    val childCount = try {
+                        entry.call.children.size
+                    } catch (_: Exception) {
+                        0
+                    }
                     CallView(
-                        id = it.id,
-                        callIdKey = it.callIdKey,
-                        state = it.state,
-                        direction = it.direction,
-                        activeSinceElapsedMs = it.activeSinceElapsedMs,
-                        phoneNumber = it.phoneNumber,
-                        session = it.session,
-                        isEmergency = it.isEmergency,
-                        simAccountLabel = it.simAccountLabel,
-                        perCallProtectionDisabled = it.perCallProtectionDisabled,
+                        id = entry.id,
+                        callIdKey = entry.callIdKey,
+                        state = entry.state,
+                        direction = entry.direction,
+                        activeSinceElapsedMs = entry.activeSinceElapsedMs,
+                        phoneNumber = entry.phoneNumber,
+                        session = entry.session,
+                        isEmergency = entry.isEmergency,
+                        simAccountLabel = entry.simAccountLabel,
+                        perCallProtectionDisabled = entry.perCallProtectionDisabled,
+                        canHold = hasCapability(entry.call, Call.Details.CAPABILITY_HOLD),
+                        canRespondViaText = hasCapability(entry.call, Call.Details.CAPABILITY_RESPOND_VIA_TEXT),
+                        isConference = isConferenceCall(entry.call),
+                        canMergeConference = hasCapability(entry.call, Call.Details.CAPABILITY_MERGE_CONFERENCE),
+                        canSeparateFromConference = hasCapability(entry.call, Call.Details.CAPABILITY_SEPARATE_FROM_CONFERENCE),
+                        conferenceableCallIds = confableIds,
+                        childCallCount = childCount,
                     )
                 },
                 records = records,

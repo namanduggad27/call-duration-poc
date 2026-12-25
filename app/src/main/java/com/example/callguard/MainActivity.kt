@@ -16,6 +16,7 @@ import android.text.TextWatcher
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ivKeypadBgPhoto: ImageView
     private lateinit var viewKeypadPhotoScrim: View
     private lateinit var layoutHomeView: LinearLayout
+    private lateinit var layoutContactsView: LinearLayout
 
     // Bottom Navigation
     private lateinit var tabHome: LinearLayout
@@ -78,12 +80,27 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pillTabKeypad: LinearLayout
     private lateinit var ivTabKeypad: ImageView
     private lateinit var tvTabKeypad: TextView
+    private lateinit var tabContacts: LinearLayout
+    private lateinit var pillTabContacts: LinearLayout
+    private lateinit var ivTabContacts: ImageView
+    private lateinit var tvTabContacts: TextView
 
     // Dialpad Views
+    private lateinit var scrollT9Matches: HorizontalScrollView
+    private lateinit var layoutT9Matches: LinearLayout
     private lateinit var tvDialpadContactName: TextView
     private lateinit var etDialpadNumber: EditText
     private lateinit var btnBackspace: ImageButton
     private lateinit var btnPlaceCall: ImageButton
+
+    // Contacts Tab
+    private lateinit var etFilterContacts: EditText
+    private lateinit var btnNewContact: ImageButton
+    private lateinit var tvEmptyContacts: TextView
+    private lateinit var rvContacts: RecyclerView
+    private lateinit var contactsAdapter: ContactsAdapter
+    private var allContactsCache: List<ContactHelper.ContactItem> = emptyList()
+    private var contactsLoadJob: Job? = null
 
     // Home Tab: Search, Favourites & Call History
     private lateinit var etSearchContacts: EditText
@@ -100,6 +117,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var layoutEmptyHistory: LinearLayout
     private lateinit var rvCallHistory: RecyclerView
     private lateinit var historyAdapter: CallHistoryAdapter
+    private lateinit var btnFilterAll: Button
+    private lateinit var btnFilterIncoming: Button
+    private lateinit var btnFilterOutgoing: Button
+    private lateinit var btnFilterMissed: Button
+    private var currentHistoryFilter = HistoryFilter.ALL
+    private var allHistoryRecords: List<CallRecord> = emptyList()
 
     private var previewLookupJob: Job? = null
     private var searchJob: Job? = null
@@ -127,6 +150,7 @@ class MainActivity : AppCompatActivity() {
             if (grants[Manifest.permission.READ_CONTACTS] == true) {
                 ContactHelper.clearCache()
                 loadFavorites()
+                loadAllContacts()
                 historyAdapter.notifyDataSetChanged()
                 updateContactNamePreview()
             }
@@ -154,7 +178,12 @@ class MainActivity : AppCompatActivity() {
         setupActiveCallBanner()
         pendingDialIntent = intent
 
-        showTab(NavigationTab.KEYPAD)
+        val initialTab = when (AppPreferences.getLaunchScreen()) {
+            LaunchScreen.HOME -> NavigationTab.HOME
+            LaunchScreen.KEYPAD -> NavigationTab.KEYPAD
+            LaunchScreen.CONTACTS -> NavigationTab.CONTACTS
+        }
+        showTab(initialTab)
         updateDefaultDialerGate()
 
         lifecycleScope.launch {
@@ -169,11 +198,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 launch {
                     CallHistoryRepository.historyFlow.collect { records ->
-                        historyAdapter.submitList(records)
-                        val isEmpty = records.isEmpty()
-                        layoutEmptyHistory.visibility = if (isEmpty) View.VISIBLE else View.GONE
-                        rvCallHistory.visibility = if (isEmpty) View.GONE else View.VISIBLE
-                        if (!isEmpty) {
+                        allHistoryRecords = records
+                        applyHistoryFilter()
+                        if (records.isNotEmpty()) {
                             launch {
                                 var updated = false
                                 for (num in records.asSequence().map { it.phoneNumber }.distinct().take(50)) {
@@ -182,7 +209,7 @@ class MainActivity : AppCompatActivity() {
                                         if (resolved != null) updated = true
                                     }
                                 }
-                                if (updated) historyAdapter.notifyDataSetChanged()
+                                if (updated) applyHistoryFilter()
                             }
                         }
                     }
@@ -232,6 +259,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             loadFavorites()
+            loadAllContacts()
             CallHistoryRepository.syncDeviceCallLog(this)
             updateContactNamePreview()
         } else {
@@ -257,6 +285,7 @@ class MainActivity : AppCompatActivity() {
         ivKeypadBgPhoto = findViewById(R.id.ivKeypadBgPhoto)
         viewKeypadPhotoScrim = findViewById(R.id.viewKeypadPhotoScrim)
         layoutHomeView = findViewById(R.id.layoutHomeView)
+        layoutContactsView = findViewById(R.id.layoutContactsView)
 
         tabHome = findViewById(R.id.tabHome)
         pillTabHome = findViewById(R.id.pillTabHome)
@@ -268,10 +297,22 @@ class MainActivity : AppCompatActivity() {
         ivTabKeypad = findViewById(R.id.ivTabKeypad)
         tvTabKeypad = findViewById(R.id.tvTabKeypad)
 
+        tabContacts = findViewById(R.id.tabContacts)
+        pillTabContacts = findViewById(R.id.pillTabContacts)
+        ivTabContacts = findViewById(R.id.ivTabContacts)
+        tvTabContacts = findViewById(R.id.tvTabContacts)
+
+        scrollT9Matches = findViewById(R.id.scrollT9Matches)
+        layoutT9Matches = findViewById(R.id.layoutT9Matches)
         tvDialpadContactName = findViewById(R.id.tvDialpadContactName)
         etDialpadNumber = findViewById(R.id.etDialpadNumber)
         btnBackspace = findViewById(R.id.btnBackspace)
         btnPlaceCall = findViewById(R.id.btnPlaceCall)
+
+        etFilterContacts = findViewById(R.id.etFilterContacts)
+        btnNewContact = findViewById(R.id.btnNewContact)
+        tvEmptyContacts = findViewById(R.id.tvEmptyContacts)
+        rvContacts = findViewById(R.id.rvContacts)
 
         etSearchContacts = findViewById(R.id.etSearchContacts)
         btnClearSearch = findViewById(R.id.btnClearSearch)
@@ -283,6 +324,10 @@ class MainActivity : AppCompatActivity() {
 
         layoutEmptyHistory = findViewById(R.id.layoutEmptyHistory)
         rvCallHistory = findViewById(R.id.rvCallHistory)
+        btnFilterAll = findViewById(R.id.btnFilterAll)
+        btnFilterIncoming = findViewById(R.id.btnFilterIncoming)
+        btnFilterOutgoing = findViewById(R.id.btnFilterOutgoing)
+        btnFilterMissed = findViewById(R.id.btnFilterMissed)
     }
 
     private fun updateProtectionBanner() {
@@ -310,54 +355,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private enum class NavigationTab {
-        HOME, KEYPAD
+        HOME, KEYPAD, CONTACTS
     }
 
     private fun setupBottomNav() {
         tabHome.setOnClickListener { showTab(NavigationTab.HOME) }
         tabKeypad.setOnClickListener { showTab(NavigationTab.KEYPAD) }
+        tabContacts.setOnClickListener { showTab(NavigationTab.CONTACTS) }
     }
 
     private fun showTab(tab: NavigationTab) {
         val activeColor = ContextCompat.getColor(this, R.color.cg_primary)
         val inactiveColor = ContextCompat.getColor(this, R.color.cg_text_secondary)
 
-        when (tab) {
-            NavigationTab.HOME -> {
-                layoutHomeView.visibility = View.VISIBLE
-                layoutKeypadView.visibility = View.GONE
+        layoutHomeView.visibility = if (tab == NavigationTab.HOME) View.VISIBLE else View.GONE
+        layoutKeypadView.visibility = if (tab == NavigationTab.KEYPAD) View.VISIBLE else View.GONE
+        layoutContactsView.visibility = if (tab == NavigationTab.CONTACTS) View.VISIBLE else View.GONE
 
-                pillTabHome.setBackgroundResource(R.drawable.bg_nav_pill)
-                ivTabHome.setColorFilter(activeColor)
-                tvTabHome.setTextColor(activeColor)
+        pillTabHome.background = if (tab == NavigationTab.HOME) ContextCompat.getDrawable(this, R.drawable.bg_nav_pill) else null
+        ivTabHome.setColorFilter(if (tab == NavigationTab.HOME) activeColor else inactiveColor)
+        tvTabHome.setTextColor(if (tab == NavigationTab.HOME) activeColor else inactiveColor)
 
-                pillTabKeypad.background = null
-                ivTabKeypad.setColorFilter(inactiveColor)
-                tvTabKeypad.setTextColor(inactiveColor)
+        pillTabKeypad.background = if (tab == NavigationTab.KEYPAD) ContextCompat.getDrawable(this, R.drawable.bg_nav_pill) else null
+        ivTabKeypad.setColorFilter(if (tab == NavigationTab.KEYPAD) activeColor else inactiveColor)
+        tvTabKeypad.setTextColor(if (tab == NavigationTab.KEYPAD) activeColor else inactiveColor)
 
-                loadFavorites()
-            }
-            NavigationTab.KEYPAD -> {
-                layoutKeypadView.visibility = View.VISIBLE
-                layoutHomeView.visibility = View.GONE
+        pillTabContacts.background = if (tab == NavigationTab.CONTACTS) ContextCompat.getDrawable(this, R.drawable.bg_nav_pill) else null
+        ivTabContacts.setColorFilter(if (tab == NavigationTab.CONTACTS) activeColor else inactiveColor)
+        tvTabContacts.setTextColor(if (tab == NavigationTab.CONTACTS) activeColor else inactiveColor)
 
-                pillTabKeypad.setBackgroundResource(R.drawable.bg_nav_pill)
-                ivTabKeypad.setColorFilter(activeColor)
-                tvTabKeypad.setTextColor(activeColor)
-
-                pillTabHome.background = null
-                ivTabHome.setColorFilter(inactiveColor)
-                tvTabHome.setTextColor(inactiveColor)
-            }
-        }
+        if (tab == NavigationTab.HOME) loadFavorites()
+        if (tab == NavigationTab.CONTACTS) loadAllContacts()
     }
 
     private fun setupHomeFeatures() {
-        favoritesAdapter = FavoritesAdapter { phoneNumber -> dialContact(phoneNumber) }
+        favoritesAdapter = FavoritesAdapter { phoneNumber -> openQuickCall(phoneNumber) }
         rvFavorites.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         rvFavorites.adapter = favoritesAdapter
 
-        searchAdapter = ContactSearchAdapter { phoneNumber -> dialContact(phoneNumber) }
+        searchAdapter = ContactSearchAdapter { phoneNumber -> openQuickCall(phoneNumber) }
         rvSearchResults.layoutManager = LinearLayoutManager(this)
         rvSearchResults.adapter = searchAdapter
 
@@ -387,11 +423,172 @@ class MainActivity : AppCompatActivity() {
 
         btnClearSearch.setOnClickListener { etSearchContacts.setText("") }
 
-        historyAdapter = CallHistoryAdapter { phoneNumber -> dialContact(phoneNumber) }
+        historyAdapter = CallHistoryAdapter(
+            onCallClick = { phoneNumber -> openQuickCall(phoneNumber) },
+            onRecordDetails = { record ->
+                CallDetailsDialog.show(
+                    context = this,
+                    record = record,
+                    onCallClick = { num -> openQuickCall(num) },
+                    onDeleteRecord = { rec -> CallHistoryRepository.deleteRecord(rec) },
+                )
+            },
+            onRecordLongPress = { record ->
+                CallDetailsDialog.showLongPressMenu(
+                    context = this,
+                    record = record,
+                    onCallClick = { num -> openQuickCall(num) },
+                    onDeleteRecord = { rec -> CallHistoryRepository.deleteRecord(rec) },
+                )
+            },
+        )
         rvCallHistory.layoutManager = LinearLayoutManager(this)
         rvCallHistory.adapter = historyAdapter
 
+        btnFilterAll.setOnClickListener { setHistoryFilter(HistoryFilter.ALL) }
+        btnFilterIncoming.setOnClickListener { setHistoryFilter(HistoryFilter.INCOMING) }
+        btnFilterOutgoing.setOnClickListener { setHistoryFilter(HistoryFilter.OUTGOING) }
+        btnFilterMissed.setOnClickListener { setHistoryFilter(HistoryFilter.MISSED) }
+
+        // Contacts Tab setup
+        contactsAdapter = ContactsAdapter(
+            onContactOpen = { item ->
+                val intent = Intent(this, ContactDetailActivity::class.java).apply {
+                    putExtra(ContactDetailActivity.EXTRA_CONTACT_ID, item.id)
+                }
+                startActivity(intent)
+            },
+            onCallClick = { item ->
+                val numberOpts = if (item.allNumbers.isNotEmpty()) {
+                    item.allNumbers.map { QuickCallSheet.NumberOption(it.number, it.typeLabel()) }
+                } else {
+                    listOf(QuickCallSheet.NumberOption(item.phoneNumber))
+                }
+                QuickCallSheet.showMulti(
+                    context = this,
+                    numbers = numberOpts,
+                    displayName = item.name,
+                    photoUri = item.photoUri,
+                    onPermissionNeeded = { requestRuntimePermissions() },
+                )
+            },
+        )
+        rvContacts.layoutManager = LinearLayoutManager(this)
+        rvContacts.adapter = contactsAdapter
+
+        btnNewContact.setOnClickListener {
+            startActivity(Intent(this, ContactEditorActivity::class.java))
+        }
+
+        etFilterContacts.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                applyContactsFilter(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
         loadFavorites()
+        loadAllContacts()
+    }
+
+    private fun loadAllContacts() {
+        contactsLoadJob?.cancel()
+        contactsLoadJob = lifecycleScope.launch {
+            allContactsCache = ContactHelper.getAllContactsAsync(this@MainActivity)
+            applyContactsFilter(etFilterContacts.text?.toString().orEmpty())
+            updateT9Matches(etDialpadNumber.text?.toString().orEmpty())
+        }
+    }
+
+    private fun applyContactsFilter(query: String) {
+        val q = query.trim().lowercase()
+        val filtered = if (q.isEmpty()) {
+            allContactsCache
+        } else {
+            allContactsCache.filter {
+                it.name.lowercase().contains(q) ||
+                    it.allNumbers.any { n -> n.number.lowercase().contains(q) } ||
+                    it.phoneNumber.lowercase().contains(q)
+            }
+        }
+        contactsAdapter.submitList(filtered)
+        tvEmptyContacts.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+        rvContacts.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun updateT9Matches(rawInput: String) {
+        val matches = T9Matcher.filterContacts(rawInput, allContactsCache, limit = 6)
+        layoutT9Matches.removeAllViews()
+        if (matches.isEmpty()) {
+            scrollT9Matches.visibility = View.GONE
+            return
+        }
+        scrollT9Matches.visibility = View.VISIBLE
+        val padH = (12 * resources.displayMetrics.density).toInt()
+        val padV = (7 * resources.displayMetrics.density).toInt()
+        val marginE = (8 * resources.displayMetrics.density).toInt()
+
+        for (item in matches) {
+            val chip = TextView(this).apply {
+                text = "${item.name} • ${PiiMasker.maskPhoneNumber(item.phoneNumber)}"
+                setBackgroundResource(R.drawable.bg_chip)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.cg_primary))
+                textSize = 12f
+                setPadding(padH, padV, padH, padV)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = marginE }
+                setOnClickListener {
+                    val numberOpts = if (item.allNumbers.isNotEmpty()) {
+                        item.allNumbers.map { QuickCallSheet.NumberOption(it.number, it.typeLabel()) }
+                    } else {
+                        listOf(QuickCallSheet.NumberOption(item.phoneNumber))
+                    }
+                    QuickCallSheet.showMulti(
+                        context = this@MainActivity,
+                        numbers = numberOpts,
+                        displayName = item.name,
+                        photoUri = item.photoUri,
+                        onPermissionNeeded = { requestRuntimePermissions() },
+                    )
+                }
+            }
+            layoutT9Matches.addView(chip)
+        }
+    }
+
+    private fun setHistoryFilter(filter: HistoryFilter) {
+        currentHistoryFilter = filter
+        updateFilterChip(btnFilterAll, filter == HistoryFilter.ALL)
+        updateFilterChip(btnFilterIncoming, filter == HistoryFilter.INCOMING)
+        updateFilterChip(btnFilterOutgoing, filter == HistoryFilter.OUTGOING)
+        updateFilterChip(btnFilterMissed, filter == HistoryFilter.MISSED)
+        applyHistoryFilter()
+    }
+
+    private fun updateFilterChip(btn: Button, active: Boolean) {
+        btn.setBackgroundResource(if (active) R.drawable.bg_button_primary else R.drawable.bg_preset_chip)
+        btn.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (active) R.color.cg_on_primary else R.color.cg_text_primary,
+            ),
+        )
+    }
+
+    private fun applyHistoryFilter() {
+        val filtered = CallHistoryGrouper.filterRecords(
+            records = allHistoryRecords,
+            filter = currentHistoryFilter,
+            query = etSearchContacts.text?.toString().orEmpty(),
+            contactNameResolver = { num -> ContactHelper.getCachedContact(num)?.name },
+        )
+        historyAdapter.submitList(filtered)
+        val isEmpty = filtered.isEmpty()
+        layoutEmptyHistory.visibility = if (isEmpty) View.VISIBLE else View.GONE
+        rvCallHistory.visibility = if (isEmpty) View.GONE else View.VISIBLE
     }
 
     private fun loadFavorites() {
@@ -403,11 +600,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun dialContact(phoneNumber: String) {
-        etDialpadNumber.setText(phoneNumber)
-        etDialpadNumber.setSelection(phoneNumber.length)
-        showTab(NavigationTab.KEYPAD)
-        updateContactNamePreview()
+    /** Opens the compact Quick Call Window directly without redirecting to the Keypad tab. */
+    private fun openQuickCall(phoneNumber: String) {
+        QuickCallSheet.show(
+            context = this,
+            phoneNumber = phoneNumber,
+            onPermissionNeeded = { requestRuntimePermissions() },
+        )
     }
 
     private fun setupDialpad() {
@@ -466,8 +665,12 @@ class MainActivity : AppCompatActivity() {
 
         if (num.isEmpty()) {
             applyPreviewContact(null)
+            updateT9Matches("")
             return
         }
+
+        // Update live T9 contact matches directly above the Keypad.
+        updateT9Matches(num)
 
         // Fast cache hit on main thread; otherwise fetch asynchronously off main thread.
         val cached = ContactHelper.getCachedContact(num)
@@ -526,25 +729,44 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Please dial a phone number first", Toast.LENGTH_SHORT).show()
             return
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            requestRuntimePermissions()
-            Toast.makeText(this, "Grant Phone permission to place calls", Toast.LENGTH_LONG).show()
+        if (CallPlacementController.isEmergencyNumber(number)) {
+            CallPlacementController.placeCall(this, number)
             return
         }
-        try {
-            CallStateLogger.log("DIAL", "Placing call via TelecomManager (${PiiMasker.maskPhoneNumber(number)})")
-            val telecom = getSystemService(TelecomManager::class.java)
-            telecom.placeCall(Uri.fromParts("tel", number, null), Bundle())
-
-            val callIntent = Intent(this, CallActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val accounts = CallPlacementController.getAvailableAccounts(this)
+        val resolvedHandle = SimPreferenceRepository.resolveHandleForCall(
+            phoneNumber = number,
+            manualHandle = null,
+            deviceDefaultHandle = CallPlacementController.getDeviceDefaultAccount(this),
+            availableAccounts = accounts,
+        )
+        if (accounts.size >= 2 && resolvedHandle == null) {
+            QuickCallSheet.show(
+                context = this,
+                phoneNumber = number,
+                onPermissionNeeded = { requestRuntimePermissions() },
+            )
+            return
+        }
+        when (val result = CallPlacementController.placeCall(this, number, resolvedHandle)) {
+            is PlacementResult.HandedOffToTelecom -> Unit
+            is PlacementResult.Debounced -> Unit
+            is PlacementResult.MissingCallPermission -> {
+                requestRuntimePermissions()
+                Toast.makeText(this, "Grant Phone permission to place calls", Toast.LENGTH_LONG).show()
             }
-            startActivity(callIntent)
-        } catch (e: SecurityException) {
-            CallStateLogger.log("DIAL", "placeCall failed: ${e.javaClass.simpleName}")
-            Toast.makeText(this, "Failed to place call: permission denied", Toast.LENGTH_LONG).show()
+            is PlacementResult.RoleNotHeld -> {
+                updateDefaultDialerGate()
+            }
+            is PlacementResult.SimUnavailable -> {
+                Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+            }
+            is PlacementResult.InvalidNumber -> {
+                Toast.makeText(this, "Please dial a valid phone number", Toast.LENGTH_SHORT).show()
+            }
+            is PlacementResult.Failed -> {
+                Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -632,11 +854,18 @@ class MainActivity : AppCompatActivity() {
             "N/A (API < 34)"
         }
 
+        val presenceChStatus = getSystemService(NotificationManager::class.java)
+            ?.getNotificationChannel(POCInCallService.CHANNEL_PRESENCE)
+            ?.let { if (it.importance >= NotificationManager.IMPORTANCE_HIGH) "ENABLED" else "LOW/MUTED" }
+            ?: "NOT CREATED"
+
         val rawReport = buildString {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
             appendLine("ROLE_DIALER: ${if (held) "HELD (OK)" else "NOT HELD"}")
+            appendLine("Presence Channel: $presenceChStatus")
             appendLine("Full-Screen Alerts: $fsiStatus")
             appendLine("Global Protection: ${if (policy.protectionEnabled) "ON" else "OFF"}")
+            appendLine("SIM Default Mode: ${SimPreferenceRepository.getDefaultMode()}")
             appendLine("Policy: Limit=${policy.maxDurationSeconds}s | Snooze=${policy.snoozeDurationSeconds}s | Window=${policy.confirmationWindowSeconds}s | Vibrate=${policy.vibrationEnabled} | ExcludedCount=${policy.excludedNumbers.size}")
             appendLine("--- Recent Logs ---")
             append(CallStateLogger.lines.value.takeLast(25).joinToString("\n"))
@@ -677,6 +906,7 @@ class MainActivity : AppCompatActivity() {
         // Privacy & separation: do NOT request RECORD_AUDIO during normal dialer setup.
         val perms = mutableListOf(
             Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.READ_CONTACTS,
         )
         if (dialerRole.isDialerRoleHeld()) {

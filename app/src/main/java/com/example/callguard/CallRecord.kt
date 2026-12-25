@@ -37,6 +37,8 @@ data class CallRecord(
     val simAccount: String? = null,
     val snoozeCount: Int = 0,
     val protectionEnabled: Boolean = true,
+    val normalizedNumber: String = PiiMasker.normalizeDigits(phoneNumber),
+    val systemCallLogId: String? = null,
 ) {
     val autoDisconnected: Boolean
         get() = terminationReason == TerminationReason.PRESENCE_TIMEOUT

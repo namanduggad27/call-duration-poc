@@ -6,6 +6,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.callguard.CallRecord
 import com.example.callguard.CallType
+import com.example.callguard.PiiMasker
 import com.example.callguard.TerminationReason
 
 @Entity(
@@ -13,6 +14,8 @@ import com.example.callguard.TerminationReason
     indices = [
         Index(value = ["start_timestamp"]),
         Index(value = ["phone_number"]),
+        Index(value = ["normalized_number"]),
+        Index(value = ["system_call_log_id"]),
     ],
 )
 data class CallRecordEntity(
@@ -39,6 +42,10 @@ data class CallRecordEntity(
     val snoozeCount: Int,
     @ColumnInfo(name = "protection_enabled")
     val protectionEnabled: Boolean,
+    @ColumnInfo(name = "normalized_number", defaultValue = "")
+    val normalizedNumber: String = "",
+    @ColumnInfo(name = "system_call_log_id")
+    val systemCallLogId: String? = null,
 ) {
     fun toDomain(): CallRecord = CallRecord(
         callId = callId,
@@ -53,6 +60,8 @@ data class CallRecordEntity(
         simAccount = simAccount,
         snoozeCount = snoozeCount,
         protectionEnabled = protectionEnabled,
+        normalizedNumber = normalizedNumber.ifBlank { PiiMasker.normalizeDigits(phoneNumber) },
+        systemCallLogId = systemCallLogId,
     )
 
     companion object {
@@ -68,6 +77,8 @@ data class CallRecordEntity(
             simAccount = record.simAccount,
             snoozeCount = record.snoozeCount,
             protectionEnabled = record.protectionEnabled,
+            normalizedNumber = record.normalizedNumber.ifBlank { PiiMasker.normalizeDigits(record.phoneNumber) },
+            systemCallLogId = record.systemCallLogId,
         )
     }
 }

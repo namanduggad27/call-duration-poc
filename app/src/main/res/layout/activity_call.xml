@@ -308,6 +308,104 @@
                 android:layout_weight="1"
                 android:minHeight="20dp" />
 
+            <!-- Incoming Call Waiting Card (when a 2nd call rings during an active/held call) -->
+            <LinearLayout
+                android:id="@+id/cardCallWaiting"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvCallWaitingTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="Incoming call waiting"
+                    android:textColor="@color/cg_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvCallWaitingCaller"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="Unknown"
+                    android:textColor="@color/cg_text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnWaitingDecline"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_button_danger"
+                        android:fontFamily="sans-serif-medium"
+                        android:stateListAnimator="@null"
+                        android:text="Decline"
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_on_primary"
+                        android:textSize="11sp" />
+
+                    <Button
+                        android:id="@+id/btnWaitingHoldAnswer"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginHorizontal="4dp"
+                        android:layout_weight="1.2"
+                        android:background="@drawable/bg_button_primary"
+                        android:fontFamily="sans-serif-medium"
+                        android:stateListAnimator="@null"
+                        android:text="Hold &amp; Ans"
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_on_primary"
+                        android:textSize="11sp" />
+
+                    <Button
+                        android:id="@+id/btnWaitingEndAnswer"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="4dp"
+                        android:layout_weight="1.2"
+                        android:background="@drawable/bg_preset_chip"
+                        android:fontFamily="sans-serif-medium"
+                        android:stateListAnimator="@null"
+                        android:text="End &amp; Ans"
+                        android:textAllCaps="false"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnWaitingMessage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_preset_chip"
+                    android:fontFamily="sans-serif-medium"
+                    android:paddingHorizontal="12dp"
+                    android:stateListAnimator="@null"
+                    android:text="Quick reply"
+                    android:textAllCaps="false"
+                    android:textColor="@color/cg_primary"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
             <!-- Incoming Call Action Buttons -->
             <LinearLayout
                 android:id="@+id/layoutIncomingActions"
@@ -344,6 +442,35 @@
                         android:textSize="14sp" />
                 </LinearLayout>
 
+                <!-- Quick SMS Reply Button (shown when CAPABILITY_RESPOND_VIA_TEXT) -->
+                <LinearLayout
+                    android:id="@+id/layoutIncomingReply"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <ImageButton
+                        android:id="@+id/btnIncomingReply"
+                        android:layout_width="56dp"
+                        android:layout_height="56dp"
+                        android:background="@drawable/bg_in_call_action"
+                        android:contentDescription="Quick Reply"
+                        android:src="@drawable/ic_message"
+                        android:tint="@color/cg_primary" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="Message"
+                        android:textColor="@color/cg_text_primary"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
                 <!-- Answer Button -->
                 <LinearLayout
                     android:layout_width="0dp"
@@ -372,24 +499,24 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Ongoing Call Actions (Speaker, Keypad, Record & End Call) -->
+            <!-- Ongoing Call Actions (Row 1: Mute/Keypad/Audio, Row 2: Hold/Add/Merge/Record, Bottom: End Call) -->
             <LinearLayout
                 android:id="@+id/layoutOngoingActions"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
-                android:paddingVertical="12dp">
+                android:paddingVertical="8dp">
 
-                <!-- In-Call Feature Buttons Row (Speaker, Keypad, Record) -->
+                <!-- Row 1: Mute, Keypad, Audio/Speaker -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center"
                     android:orientation="horizontal"
-                    android:paddingBottom="24dp">
+                    android:paddingBottom="16dp">
 
-                    <!-- 1. Speaker Button -->
+                    <!-- Mute Button -->
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -398,26 +525,26 @@
                         android:orientation="vertical">
 
                         <ImageButton
-                            android:id="@+id/btnSpeaker"
-                            android:layout_width="58dp"
-                            android:layout_height="58dp"
+                            android:id="@+id/btnMute"
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
                             android:background="@drawable/bg_in_call_action"
-                            android:contentDescription="Speaker"
-                            android:src="@drawable/ic_speaker"
+                            android:contentDescription="Mute"
+                            android:src="@drawable/ic_mic"
                             android:tint="@color/cg_text_secondary" />
 
                         <TextView
-                            android:id="@+id/tvSpeakerLabel"
+                            android:id="@+id/tvMuteLabel"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:fontFamily="sans-serif-medium"
-                            android:text="Speaker"
+                            android:text="Mute"
                             android:textColor="@color/cg_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <!-- 2. In-Call Keypad Button -->
+                    <!-- In-Call Keypad Button -->
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -427,8 +554,8 @@
 
                         <ImageButton
                             android:id="@+id/btnInCallKeypad"
-                            android:layout_width="58dp"
-                            android:layout_height="58dp"
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
                             android:background="@drawable/bg_in_call_action"
                             android:contentDescription="Keypad"
                             android:src="@drawable/ic_dialpad"
@@ -445,7 +572,100 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <!-- 3. Record Button -->
+                    <!-- Audio / Speaker / Bluetooth Button -->
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:orientation="vertical">
+
+                        <ImageButton
+                            android:id="@+id/btnSpeaker"
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:background="@drawable/bg_in_call_action"
+                            android:contentDescription="Audio Output"
+                            android:src="@drawable/ic_speaker"
+                            android:tint="@color/cg_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvSpeakerLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="Speaker"
+                            android:textColor="@color/cg_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Row 2: Hold, Add Call / Merge, Record -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:paddingBottom="22dp">
+
+                    <!-- Hold Button -->
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:orientation="vertical">
+
+                        <ImageButton
+                            android:id="@+id/btnHold"
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:background="@drawable/bg_in_call_action"
+                            android:contentDescription="Hold"
+                            android:src="@drawable/ic_pause"
+                            android:tint="@color/cg_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvHoldLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="Hold"
+                            android:textColor="@color/cg_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <!-- Add Call / Merge Dynamic Button -->
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:orientation="vertical">
+
+                        <ImageButton
+                            android:id="@+id/btnAddOrMerge"
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:background="@drawable/bg_in_call_action"
+                            android:contentDescription="Add Call"
+                            android:src="@drawable/ic_add_call"
+                            android:tint="@color/cg_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvAddOrMergeLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="Add call"
+                            android:textColor="@color/cg_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <!-- Record Button -->
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -455,8 +675,8 @@
 
                         <ImageButton
                             android:id="@+id/btnRecord"
-                            android:layout_width="58dp"
-                            android:layout_height="58dp"
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
                             android:background="@drawable/bg_in_call_action"
                             android:contentDescription="Record Call"
                             android:src="@drawable/ic_record"

@@ -19,16 +19,16 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Settings screen:
- * - Global CallGuard protection toggle & emergency-call exclusion notice.
- * - Android 14+ Full-Screen Intent permission link when disabled.
- * - Strict overflow-safe validation for Call Duration Limit & Snooze Duration (never silently modifies input).
- * - Excluded phone numbers manager.
+ * Settings screen (Phase 2E):
+ * - CallGuard protection toggle, limit/snooze/window, vibration, excluded numbers.
+ * - Theme (Light / Dark / System), Default Launch Screen (Home / Keypad / Contacts).
+ * - SIM preference mode, Default Phone status, Permissions Manager, Privacy actions, About.
  */
 class SettingsActivity : AppCompatActivity() {
 
@@ -75,13 +75,33 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var btnPresetSnooze5m: Button
     private lateinit var btnPresetSnooze10m: Button
 
+    // General / Privacy / About
+    private lateinit var btnThemeLight: Button
+    private lateinit var btnThemeDark: Button
+    private lateinit var btnThemeSystem: Button
+    private lateinit var btnLaunchHome: Button
+    private lateinit var btnLaunchKeypad: Button
+    private lateinit var btnLaunchContacts: Button
+    private lateinit var btnSimAsk: Button
+    private lateinit var btnSimDeviceDefault: Button
+    private lateinit var btnClearContactSims: Button
+    private lateinit var tvDefaultPhoneStatus: TextView
+    private lateinit var btnManageDefaultApp: Button
+    private lateinit var btnManagePermissions: Button
+    private lateinit var btnPrivacyClearLogs: Button
+    private lateinit var btnPrivacyClearCache: Button
+    private lateinit var btnPrivacyClearHistory: Button
+    private lateinit var tvAboutVersion: TextView
+
     private var selectedWindowSeconds = 30L
     private val limitUnits = arrayOf(DurationUnit.MINUTES, DurationUnit.HOURS, DurationUnit.SECONDS)
     private val snoozeUnits = arrayOf(DurationUnit.MINUTES, DurationUnit.SECONDS)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppPreferences.init(this)
         CallPolicyRepository.init(this)
+        SimPreferenceRepository.init(this)
         setContentView(R.layout.activity_settings)
 
         bindViews()
@@ -94,6 +114,7 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshFullScreenButton()
+        refreshDefaultPhoneStatus()
     }
 
     private fun bindViews() {
@@ -138,22 +159,36 @@ class SettingsActivity : AppCompatActivity() {
         btnPresetSnooze2m = findViewById(R.id.btnPresetSnooze2m)
         btnPresetSnooze5m = findViewById(R.id.btnPresetSnooze5m)
         btnPresetSnooze10m = findViewById(R.id.btnPresetSnooze10m)
+
+        btnThemeLight = findViewById(R.id.btnThemeLight)
+        btnThemeDark = findViewById(R.id.btnThemeDark)
+        btnThemeSystem = findViewById(R.id.btnThemeSystem)
+        btnLaunchHome = findViewById(R.id.btnLaunchHome)
+        btnLaunchKeypad = findViewById(R.id.btnLaunchKeypad)
+        btnLaunchContacts = findViewById(R.id.btnLaunchContacts)
+        btnSimAsk = findViewById(R.id.btnSimAsk)
+        btnSimDeviceDefault = findViewById(R.id.btnSimDeviceDefault)
+        btnClearContactSims = findViewById(R.id.btnClearContactSims)
+        tvDefaultPhoneStatus = findViewById(R.id.tvDefaultPhoneStatus)
+        btnManageDefaultApp = findViewById(R.id.btnManageDefaultApp)
+        btnManagePermissions = findViewById(R.id.btnManagePermissions)
+        btnPrivacyClearLogs = findViewById(R.id.btnPrivacyClearLogs)
+        btnPrivacyClearCache = findViewById(R.id.btnPrivacyClearCache)
+        btnPrivacyClearHistory = findViewById(R.id.btnPrivacyClearHistory)
+        tvAboutVersion = findViewById(R.id.tvAboutVersion)
     }
 
     private fun setupSpinners() {
-        val limitAdapter = ArrayAdapter(
+        spnLimitUnit.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             limitUnits.map { it.label },
         )
-        spnLimitUnit.adapter = limitAdapter
-
-        val snoozeAdapter = ArrayAdapter(
+        spnSnoozeUnit.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             snoozeUnits.map { it.label },
         )
-        spnSnoozeUnit.adapter = snoozeAdapter
     }
 
     private fun populateCurrentValues() {
@@ -164,22 +199,22 @@ class SettingsActivity : AppCompatActivity() {
         val limitSec = policy.maxDurationSeconds
         if (limitSec % 3600L == 0L && limitSec > 0) {
             etLimitValue.setText((limitSec / 3600L).toString())
-            spnLimitUnit.setSelection(1) // Hours
+            spnLimitUnit.setSelection(1)
         } else if (limitSec % 60L == 0L) {
             etLimitValue.setText((limitSec / 60L).toString())
-            spnLimitUnit.setSelection(0) // Minutes
+            spnLimitUnit.setSelection(0)
         } else {
             etLimitValue.setText(limitSec.toString())
-            spnLimitUnit.setSelection(2) // Seconds
+            spnLimitUnit.setSelection(2)
         }
 
         val snoozeSec = policy.snoozeDurationSeconds
         if (snoozeSec % 60L == 0L) {
             etSnoozeValue.setText((snoozeSec / 60L).toString())
-            spnSnoozeUnit.setSelection(0) // Minutes
+            spnSnoozeUnit.setSelection(0)
         } else {
             etSnoozeValue.setText(snoozeSec.toString())
-            spnSnoozeUnit.setSelection(1) // Seconds
+            spnSnoozeUnit.setSelection(1)
         }
 
         selectedWindowSeconds = policy.confirmationWindowSeconds
@@ -187,6 +222,46 @@ class SettingsActivity : AppCompatActivity() {
         swVibration.isChecked = policy.vibrationEnabled
         renderExcludedNumbers(policy.excludedNumbers)
         refreshFullScreenButton()
+        refreshThemeButtons()
+        refreshLaunchScreenButtons()
+        refreshSimModeButtons()
+        refreshDefaultPhoneStatus()
+        tvAboutVersion.text = "CallGuard v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+    }
+
+    private fun refreshThemeButtons() {
+        val mode = AppPreferences.getThemeMode()
+        updateHighlight(btnThemeLight, mode == ThemeMode.LIGHT)
+        updateHighlight(btnThemeDark, mode == ThemeMode.DARK)
+        updateHighlight(btnThemeSystem, mode == ThemeMode.SYSTEM)
+    }
+
+    private fun refreshLaunchScreenButtons() {
+        val screen = AppPreferences.getLaunchScreen()
+        updateHighlight(btnLaunchHome, screen == LaunchScreen.HOME)
+        updateHighlight(btnLaunchKeypad, screen == LaunchScreen.KEYPAD)
+        updateHighlight(btnLaunchContacts, screen == LaunchScreen.CONTACTS)
+    }
+
+    private fun refreshSimModeButtons() {
+        val mode = SimPreferenceRepository.getDefaultMode()
+        updateHighlight(btnSimAsk, mode == SimSelectionMode.ALWAYS_ASK)
+        updateHighlight(btnSimDeviceDefault, mode == SimSelectionMode.DEVICE_DEFAULT)
+    }
+
+    private fun refreshDefaultPhoneStatus() {
+        val held = DialerRoleManager(this).isDialerRoleHeld()
+        tvDefaultPhoneStatus.text = if (held) {
+            "Default phone app: Active"
+        } else {
+            "Default phone app: Not set"
+        }
+        tvDefaultPhoneStatus.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (held) R.color.cg_incoming_call else R.color.cg_missed_call,
+            ),
+        )
     }
 
     private fun refreshFullScreenButton() {
@@ -217,11 +292,12 @@ class SettingsActivity : AppCompatActivity() {
         btnFullScreenPermission.setOnClickListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                        Uri.parse("package:$packageName"),
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                            Uri.parse("package:$packageName"),
+                        ),
                     )
-                    startActivity(intent)
                 } catch (_: Exception) {
                     Toast.makeText(this, "Open app notification settings to allow full-screen alerts", Toast.LENGTH_LONG).show()
                 }
@@ -247,7 +323,6 @@ class SettingsActivity : AppCompatActivity() {
         spnLimitUnit.onItemSelectedListener = spinnerListener
         spnSnoozeUnit.onItemSelectedListener = spinnerListener
 
-        // Presets for limit
         btnPresetLimit30s.setOnClickListener { setLimit(30, 2) }
         btnPresetLimit1m.setOnClickListener { setLimit(1, 0) }
         btnPresetLimit5m.setOnClickListener { setLimit(5, 0) }
@@ -256,20 +331,17 @@ class SettingsActivity : AppCompatActivity() {
         btnPresetLimit1h.setOnClickListener { setLimit(1, 1) }
         btnPresetLimit3h.setOnClickListener { setLimit(3, 1) }
 
-        // Presets for snooze
         btnPresetSnooze30s.setOnClickListener { setSnooze(30, 1) }
         btnPresetSnooze1m.setOnClickListener { setSnooze(1, 0) }
         btnPresetSnooze2m.setOnClickListener { setSnooze(2, 0) }
         btnPresetSnooze5m.setOnClickListener { setSnooze(5, 0) }
         btnPresetSnooze10m.setOnClickListener { setSnooze(10, 0) }
 
-        // Window buttons
         btnWindow15s.setOnClickListener { updateWindowButtons(15L) }
         btnWindow30s.setOnClickListener { updateWindowButtons(30L) }
         btnWindow45s.setOnClickListener { updateWindowButtons(45L) }
         btnWindow60s.setOnClickListener { updateWindowButtons(60L) }
 
-        // Excluded numbers
         btnAddExcluded.setOnClickListener {
             val raw = etExcludeNumber.text.toString().trim()
             if (CallPolicyRepository.addExcludedNumber(raw)) {
@@ -282,6 +354,81 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         btnSave.setOnClickListener { saveSettings() }
+
+        // Theme buttons
+        btnThemeLight.setOnClickListener {
+            AppPreferences.setThemeMode(ThemeMode.LIGHT)
+            refreshThemeButtons()
+        }
+        btnThemeDark.setOnClickListener {
+            AppPreferences.setThemeMode(ThemeMode.DARK)
+            refreshThemeButtons()
+        }
+        btnThemeSystem.setOnClickListener {
+            AppPreferences.setThemeMode(ThemeMode.SYSTEM)
+            refreshThemeButtons()
+        }
+
+        // Launch screen buttons
+        btnLaunchHome.setOnClickListener {
+            AppPreferences.setLaunchScreen(LaunchScreen.HOME)
+            refreshLaunchScreenButtons()
+        }
+        btnLaunchKeypad.setOnClickListener {
+            AppPreferences.setLaunchScreen(LaunchScreen.KEYPAD)
+            refreshLaunchScreenButtons()
+        }
+        btnLaunchContacts.setOnClickListener {
+            AppPreferences.setLaunchScreen(LaunchScreen.CONTACTS)
+            refreshLaunchScreenButtons()
+        }
+
+        // SIM preferences
+        btnSimAsk.setOnClickListener {
+            SimPreferenceRepository.setDefaultPreference(SimSelectionMode.ALWAYS_ASK)
+            refreshSimModeButtons()
+        }
+        btnSimDeviceDefault.setOnClickListener {
+            SimPreferenceRepository.setDefaultPreference(SimSelectionMode.DEVICE_DEFAULT)
+            refreshSimModeButtons()
+        }
+        btnClearContactSims.setOnClickListener {
+            SimPreferenceRepository.clearAllContactSims()
+            Toast.makeText(this, "Cleared remembered contact SIMs", Toast.LENGTH_SHORT).show()
+        }
+
+        btnManageDefaultApp.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Unable to open default app settings", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        btnManagePermissions.setOnClickListener {
+            startActivity(Intent(this, PermissionsActivity::class.java))
+        }
+
+        // Privacy actions
+        btnPrivacyClearLogs.setOnClickListener {
+            CallStateLogger.clear()
+            Toast.makeText(this, "Diagnostic logs cleared", Toast.LENGTH_SHORT).show()
+        }
+        btnPrivacyClearCache.setOnClickListener {
+            ContactHelper.clearCache()
+            Toast.makeText(this, "Contact cache cleared", Toast.LENGTH_SHORT).show()
+        }
+        btnPrivacyClearHistory.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Clear local call history?")
+                .setMessage("Removes all call records from CallGuard only. Android's system call log is not changed.")
+                .setPositiveButton("Clear") { _, _ ->
+                    CallHistoryRepository.clear()
+                    Toast.makeText(this, "Local call history cleared", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
     }
 
     private fun renderExcludedNumbers(numbers: Set<String>) {
@@ -370,7 +517,6 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         val windowValid = CallPolicyRepository.validateWindowSeconds(selectedWindowSeconds) is ValidationResult.Valid
-
         val allValid = limitValid && snoozeValid && windowValid
         btnSave.isEnabled = allValid
         btnSave.alpha = if (allValid) 1.0f else 0.5f
@@ -397,7 +543,6 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateWindowButtons(seconds: Long) {
         selectedWindowSeconds = seconds
         tvWaitWindowLabel.text = "Wait window before auto-disconnect: ${seconds}s"
-
         updateHighlight(btnWindow15s, seconds == 15L)
         updateHighlight(btnWindow30s, seconds == 30L)
         updateHighlight(btnWindow45s, seconds == 45L)
@@ -433,7 +578,6 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
 
-        // Save exact validated values — never silently modify user input.
         CallPolicyRepository.setProtectionEnabled(swProtectionEnabled.isChecked)
         CallPolicyRepository.updateMaxDuration(limitRes.seconds)
         CallPolicyRepository.updateSnoozeDuration(snoozeRes.seconds)

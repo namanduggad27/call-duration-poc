@@ -280,7 +280,7 @@
                 android:layout_height="match_parent"
                 android:orientation="vertical">
 
-                <!-- Upper Area: Contact Name & Typed Number -->
+                <!-- Upper Area: T9 Matches, Contact Name & Typed Number -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
@@ -288,7 +288,23 @@
                     android:gravity="bottom|center_horizontal"
                     android:orientation="vertical"
                     android:paddingHorizontal="20dp"
-                    android:paddingBottom="24dp">
+                    android:paddingBottom="18dp">
+
+                    <!-- Compact T9 Contact Matches Strip -->
+                    <HorizontalScrollView
+                        android:id="@+id/scrollT9Matches"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp"
+                        android:scrollbars="none"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:id="@+id/layoutT9Matches"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal" />
+                    </HorizontalScrollView>
 
                     <!-- Matched Contact Name -->
                     <TextView
@@ -729,11 +745,85 @@
                     android:fontFamily="sans-serif-medium"
                     android:paddingHorizontal="16dp"
                     android:paddingTop="8dp"
-                    android:paddingBottom="4dp"
+                    android:paddingBottom="6dp"
                     android:text="Recent Calls"
                     android:textColor="@color/cg_text_primary"
                     android:textSize="15sp"
                     android:textStyle="bold" />
+
+                <!-- History Filter Chips -->
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="4dp"
+                    android:paddingHorizontal="16dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnFilterAll"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_button_primary"
+                            android:fontFamily="sans-serif-medium"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="All"
+                            android:textAllCaps="false"
+                            android:textColor="@color/cg_on_primary"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnFilterIncoming"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_preset_chip"
+                            android:fontFamily="sans-serif-medium"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="Incoming"
+                            android:textAllCaps="false"
+                            android:textColor="@color/cg_text_primary"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnFilterOutgoing"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_preset_chip"
+                            android:fontFamily="sans-serif-medium"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="Outgoing"
+                            android:textAllCaps="false"
+                            android:textColor="@color/cg_text_primary"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnFilterMissed"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:background="@drawable/bg_preset_chip"
+                            android:fontFamily="sans-serif-medium"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="Missed"
+                            android:textAllCaps="false"
+                            android:textColor="@color/cg_text_primary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </HorizontalScrollView>
 
                 <!-- Empty State -->
                 <LinearLayout
@@ -785,6 +875,87 @@
 
             </LinearLayout>
 
+        </LinearLayout>
+
+        <!-- 3. CONTACTS VIEW (Alphabetical Contacts + Search + Create) -->
+        <LinearLayout
+            android:id="@+id/layoutContactsView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <!-- Search + New Contact Row -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_search_box"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="14dp">
+
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_search" />
+
+                    <EditText
+                        android:id="@+id/etFilterContacts"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:background="@null"
+                        android:hint="Search contacts"
+                        android:imeOptions="actionSearch"
+                        android:importantForAutofill="no"
+                        android:inputType="text"
+                        android:maxLines="1"
+                        android:textColor="@color/cg_text_primary"
+                        android:textColorHint="@color/cg_text_secondary"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnNewContact"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:layout_marginStart="10dp"
+                    android:background="@drawable/bg_call_button"
+                    android:contentDescription="New contact"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_add" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvEmptyContacts"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:padding="24dp"
+                android:text="No contacts found."
+                android:textColor="@color/cg_text_secondary"
+                android:textSize="13sp"
+                android:visibility="gone" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvContacts"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:paddingBottom="12dp" />
         </LinearLayout>
 
     </FrameLayout>
@@ -883,6 +1054,48 @@
                     android:fontFamily="sans-serif-medium"
                     android:text="Keypad"
                     android:textColor="@color/cg_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Tab 3: Contacts -->
+        <LinearLayout
+            android:id="@+id/tabContacts"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/pillTabContacts"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:minWidth="80dp"
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingVertical="6dp">
+
+                <ImageView
+                    android:id="@+id/ivTabContacts"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_person" />
+
+                <TextView
+                    android:id="@+id/tvTabContacts"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="Contacts"
+                    android:textColor="@color/cg_text_secondary"
                     android:textSize="12sp"
                     android:textStyle="bold" />
             </LinearLayout>
