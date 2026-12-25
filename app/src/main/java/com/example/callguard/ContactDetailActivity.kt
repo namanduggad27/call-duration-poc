@@ -303,7 +303,7 @@ class ContactDetailActivity : AppCompatActivity() {
     private fun updateExcludeButton(detail: ContactHelper.FullContactDetail) {
         val policy = CallPolicyRepository.getPolicy()
         val allExcluded = detail.numbers.isNotEmpty() &&
-            detail.numbers.all { n -> policy.excludedNumbers.any { PiiMasker.numbersMatch(n, it) } }
+            detail.numbers.all { n -> policy.excludedNumbers.any { PiiMasker.numbersMatch(n.number, it) } }
         btnExclude.text = if (allExcluded) "Remove exclusion" else "Exclude from limit"
     }
 
