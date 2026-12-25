@@ -46,6 +46,7 @@ object ContactHelper {
         val photoUri: String? = null,
         val isStarred: Boolean = false,
         val allNumbers: List<LabeledNumber> = emptyList(),
+        val lookupKey: String? = null,
     )
 
     data class FullContactDetail(
@@ -57,6 +58,7 @@ object ContactHelper {
         val primaryRawContactId: Long? = null,
         val accountName: String? = null,
         val accountType: String? = null,
+        val lookupKey: String? = null,
     )
 
     private val noContactSentinel = ContactDetails(name = "")
@@ -83,10 +85,28 @@ object ContactHelper {
     suspend fun getContactDetailAsync(context: Context, contactId: String): FullContactDetail? =
         withContext(Dispatchers.IO) { getContactDetail(context, contactId) }
 
+    suspend fun resolveContactDetailAsync(
+        context: Context,
+        lookupKey: String?,
+        contactId: String?,
+        phoneNumber: String?,
+    ): FullContactDetail? = withContext(Dispatchers.IO) {
+        if (!lookupKey.isNullOrBlank()) {
+            getContactDetailByLookupKey(context, lookupKey)?.let { return@withContext it }
+        }
+        if (!contactId.isNullOrBlank()) {
+            getContactDetail(context, contactId)?.let { return@withContext it }
+        }
+        if (!phoneNumber.isNullOrBlank() && !PhoneNumberNormalizer.isPrivateOrUnavailable(phoneNumber)) {
+            findContactIdByNumber(context, phoneNumber)?.let { id ->
+                getContactDetail(context, id)?.let { return@withContext it }
+            }
+        }
+        null
+    }
+
     internal fun normalizeCacheKey(phoneNumber: String?): String? {
-        if (phoneNumber.isNullOrBlank()) return null
-        val normalized = phoneNumber.replace(Regex("[^0-9+]"), "")
-        return normalized.takeIf { it.isNotEmpty() }
+        return PhoneNumberNormalizer.normalize(phoneNumber)
     }
 
     internal fun putCachedForTest(key: String, value: ContactDetails?) {
@@ -164,6 +184,7 @@ object ContactHelper {
             val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY,
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                 ContactsContract.CommonDataKinds.Phone.NUMBER,
                 ContactsContract.CommonDataKinds.Phone.TYPE,
@@ -174,6 +195,7 @@ object ContactHelper {
 
             context.contentResolver.query(uri, projection, null, null, sortOrder)?.use { cursor ->
                 val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+                val lookupIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY)
                 val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
                 val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
@@ -182,6 +204,7 @@ object ContactHelper {
 
                 while (cursor.moveToNext()) {
                     val id = if (idIdx != -1) cursor.getString(idIdx) ?: "" else ""
+                    val lookup = if (lookupIdx != -1) cursor.getString(lookupIdx) else null
                     val name = if (nameIdx != -1) cursor.getString(nameIdx) ?: "Unknown" else "Unknown"
                     val number = if (numIdx != -1) cursor.getString(numIdx) ?: "" else ""
                     val type = if (typeIdx != -1) cursor.getInt(typeIdx) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
@@ -190,8 +213,7 @@ object ContactHelper {
 
                     if (id.isBlank() || number.isBlank()) continue
                     val nums = numbersById.getOrPut(id) { mutableListOf() }
-                    val norm = PiiMasker.normalizeDigits(number)
-                    if (nums.none { PiiMasker.normalizeDigits(it.number) == norm }) {
+                    if (nums.none { PhoneNumberNormalizer.matches(it.number, number) }) {
                         nums.add(LabeledNumber(number, type))
                     }
                     if (!byId.containsKey(id)) {
@@ -201,6 +223,7 @@ object ContactHelper {
                             phoneNumber = number,
                             photoUri = photo,
                             isStarred = starred,
+                            lookupKey = lookup,
                         )
                     }
                 }
@@ -211,6 +234,58 @@ object ContactHelper {
 
         return byId.values.map { item ->
             item.copy(allNumbers = numbersById[item.id].orEmpty())
+        }
+    }
+
+    fun getContactDetailByLookupKey(context: Context, lookupKey: String): FullContactDetail? {
+        if (lookupKey.isBlank()) return null
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return null
+        }
+        return try {
+            val lookupUri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_LOOKUP_URI, Uri.encode(lookupKey))
+            var contactId: String? = null
+            context.contentResolver.query(
+                lookupUri,
+                arrayOf(ContactsContract.Contacts._ID),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) contactId = c.getString(0)
+            }
+            contactId?.let { getContactDetail(context, it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findContactIdByNumber(context: Context, phoneNumber: String): String? {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return null
+        }
+        return try {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(phoneNumber),
+            )
+            var foundId: String? = null
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.CONTACT_ID),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) foundId = c.getString(0)
+            }
+            foundId
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -225,6 +300,7 @@ object ContactHelper {
         var name = "Unknown"
         var photoUri: String? = null
         var starred = false
+        var lookupKey: String? = null
         val numbers = mutableListOf<LabeledNumber>()
         var rawContactId: Long? = null
         var accountName: String? = null
@@ -238,6 +314,7 @@ object ContactHelper {
                     ContactsContract.Contacts.DISPLAY_NAME,
                     ContactsContract.Contacts.PHOTO_URI,
                     ContactsContract.Contacts.STARRED,
+                    ContactsContract.Contacts.LOOKUP_KEY,
                 ),
                 null,
                 null,
@@ -247,6 +324,7 @@ object ContactHelper {
                     name = c.getString(0) ?: "Unknown"
                     photoUri = c.getString(1)
                     starred = c.getInt(2) == 1
+                    lookupKey = c.getString(3)
                 } else {
                     return null
                 }
@@ -304,6 +382,7 @@ object ContactHelper {
             primaryRawContactId = rawContactId,
             accountName = accountName,
             accountType = accountType,
+            lookupKey = lookupKey,
         )
     }
 

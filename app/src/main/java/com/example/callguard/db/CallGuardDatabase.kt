@@ -12,23 +12,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CallRecordEntity::class,
         SuppressedRecordEntity::class,
         ContactSimPrefEntity::class,
+        AutoEndContactEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class CallGuardDatabase : RoomDatabase() {
     abstract fun callRecordDao(): CallRecordDao
+    abstract fun autoEndContactDao(): AutoEndContactDao
 
     companion object {
         private const val DB_NAME = "callguard.db"
 
-        /**
-         * Preserves all v1 call_records rows and adds:
-         * - normalized_number + index
-         * - system_call_log_id + index
-         * - suppressed_records table
-         * - contact_sim_prefs table
-         */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -60,6 +55,21 @@ abstract class CallGuardDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds opt-in auto_end_contacts table (starts EMPTY; old exclusions are NOT migrated).
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS auto_end_contacts (" +
+                        "normalized_number TEXT NOT NULL PRIMARY KEY, " +
+                        "display_number TEXT NOT NULL, " +
+                        "contact_lookup_key TEXT, " +
+                        "added_at INTEGER NOT NULL)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: CallGuardDatabase? = null
 
@@ -70,7 +80,7 @@ abstract class CallGuardDatabase : RoomDatabase() {
                     CallGuardDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

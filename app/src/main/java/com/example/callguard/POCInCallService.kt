@@ -55,7 +55,9 @@ class POCInCallService : InCallService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        PhoneNumberNormalizer.init(this)
         CallPolicyRepository.init(this)
+        AutoEndContactRepository.init(this)
         SimPreferenceRepository.init(this)
         CallHistoryRepository.init(this)
         CallVibrator.init(this)
@@ -66,6 +68,11 @@ class POCInCallService : InCallService() {
         serviceScope.launch {
             CallPolicyRepository.policyFlow.collect { policy ->
                 ActiveCallStore.onPolicyChanged(policy)
+            }
+        }
+        serviceScope.launch {
+            AutoEndContactRepository.enabledNumbersFlow.collect {
+                ActiveCallStore.onPolicyChanged(CallPolicyRepository.getPolicy())
             }
         }
         serviceScope.launch {

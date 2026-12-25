@@ -8,16 +8,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * User-configurable duration control policy.
+ * User-configurable duration control policy (opt-in model).
+ * Calls are monitored ONLY for phone numbers explicitly enabled in [AutoEndContactRepository].
  * Strict Constraint: Max call duration cannot exceed 3 hours (180 minutes / 10,800 seconds).
  */
 data class CallPolicy(
-    val protectionEnabled: Boolean = true, // Global master toggle
+    val protectionEnabled: Boolean = true, // Master switch for Automatic Call Ending
     val maxDurationSeconds: Long = 60L, // Initial limit before presence check (default 60s)
     val snoozeDurationSeconds: Long = 60L, // Extension duration after user approves presence
     val confirmationWindowSeconds: Long = 30L, // Time allowed to respond before auto-disconnect
     val vibrationEnabled: Boolean = true,
-    val excludedNumbers: Set<String> = emptySet(), // Normalized digit strings excluded from limits
 )
 
 enum class DurationUnit(val label: String, val multiplierSeconds: Long) {
@@ -47,7 +47,7 @@ object CallPolicyRepository {
     private const val KEY_SNOOZE_DURATION = "snooze_duration_seconds"
     private const val KEY_CONFIRMATION_WINDOW = "confirmation_window_seconds"
     private const val KEY_VIBRATION = "vibration_enabled"
-    private const val KEY_EXCLUDED_NUMBERS = "excluded_numbers"
+    private const val KEY_LEGACY_EXCLUDED_NUMBERS = "excluded_numbers"
 
     private var prefs: SharedPreferences? = null
 
@@ -91,8 +91,7 @@ object CallPolicyRepository {
         val totalBig = parsed.multiply(BigInteger.valueOf(unit.multiplierSeconds))
 
         if (totalBig > maxAllowedBig) {
-            val maxFormatted = formatHuman(maxSeconds)
-            return ValidationResult.Invalid("$fieldLabel cannot exceed $maxFormatted.")
+            return ValidationResult.Invalid("$fieldLabel cannot exceed ${formatHuman(maxSeconds)}.")
         }
         if (totalBig < minAllowedBig) {
             return ValidationResult.Invalid("Minimum $fieldLabel is ${minSeconds}s.")
@@ -126,33 +125,31 @@ object CallPolicyRepository {
         else -> ValidationResult.Valid(seconds)
     }
 
-    // ---- Protection Eligibility Rules ------------------------------------------------------
+    // ---- Opt-In Automatic Call Ending Eligibility ------------------------------------------
 
     /**
-     * Returns true if automatic duration monitoring and disconnection MUST be bypassed.
-     * Emergency calls are ALWAYS excluded regardless of settings.
+     * Returns true if automatic monitoring MUST be skipped (call is NOT eligible for auto-ending).
+     * Opt-in rule: ONLY numbers explicitly enabled in [AutoEndContactRepository] are monitored.
+     * Emergency calls, conferences, master-off, and per-call pause are always exempt.
      */
     fun isCallExempt(
         phoneNumber: String?,
         isEmergency: Boolean,
         perCallProtectionDisabled: Boolean,
         policy: CallPolicy = _policyFlow.value,
+        enabledNumbers: Set<String> = AutoEndContactRepository.enabledNumbersFlow.value,
     ): Boolean {
         if (isEmergency) return true
         if (!policy.protectionEnabled) return true
         if (perCallProtectionDisabled) return true
-        if (!phoneNumber.isNullOrBlank()) {
-            val isExcluded = policy.excludedNumbers.any { PiiMasker.numbersMatch(phoneNumber, it) }
-            if (isExcluded) return true
-        }
-        return false
+        val normalized = PhoneNumberNormalizer.normalize(phoneNumber) ?: return true
+        return !enabledNumbers.contains(normalized)
     }
 
     // ---- Mutations -------------------------------------------------------------------------
 
     fun setProtectionEnabled(enabled: Boolean) {
-        val updated = _policyFlow.value.copy(protectionEnabled = enabled)
-        save(updated)
+        save(_policyFlow.value.copy(protectionEnabled = enabled))
     }
 
     fun updateMaxDuration(seconds: Long) {
@@ -174,22 +171,6 @@ object CallPolicyRepository {
         save(_policyFlow.value.copy(vibrationEnabled = enabled))
     }
 
-    fun addExcludedNumber(number: String): Boolean {
-        val normalized = PiiMasker.normalizeDigits(number)
-        if (normalized.isEmpty()) return false
-        val updated = _policyFlow.value.excludedNumbers + normalized
-        save(_policyFlow.value.copy(excludedNumbers = updated))
-        return true
-    }
-
-    fun removeExcludedNumber(number: String) {
-        val normalized = PiiMasker.normalizeDigits(number)
-        val updated = _policyFlow.value.excludedNumbers.filterNot {
-            it == normalized || PiiMasker.numbersMatch(it, normalized)
-        }.toSet()
-        save(_policyFlow.value.copy(excludedNumbers = updated))
-    }
-
     private fun formatHuman(seconds: Long): String = when {
         seconds % 3600L == 0L -> {
             val hrs = seconds / 3600L
@@ -204,6 +185,10 @@ object CallPolicyRepository {
 
     private fun load() {
         val p = prefs ?: return
+        // Cleanly drop legacy opt-out exclusion preference (NOT converted to opt-in auto-end).
+        if (p.contains(KEY_LEGACY_EXCLUDED_NUMBERS)) {
+            p.edit().remove(KEY_LEGACY_EXCLUDED_NUMBERS).apply()
+        }
         val loaded = CallPolicy(
             protectionEnabled = p.getBoolean(KEY_PROTECTION_ENABLED, true),
             maxDurationSeconds = p.getLong(KEY_MAX_DURATION, 60L)
@@ -213,7 +198,6 @@ object CallPolicyRepository {
             confirmationWindowSeconds = p.getLong(KEY_CONFIRMATION_WINDOW, 30L)
                 .coerceIn(MIN_ALLOWED_WINDOW_SECONDS, MAX_ALLOWED_WINDOW_SECONDS),
             vibrationEnabled = p.getBoolean(KEY_VIBRATION, true),
-            excludedNumbers = p.getStringSet(KEY_EXCLUDED_NUMBERS, emptySet())?.toSet() ?: emptySet(),
         )
         _policyFlow.value = loaded
     }
@@ -226,7 +210,6 @@ object CallPolicyRepository {
             ?.putLong(KEY_SNOOZE_DURATION, policy.snoozeDurationSeconds)
             ?.putLong(KEY_CONFIRMATION_WINDOW, policy.confirmationWindowSeconds)
             ?.putBoolean(KEY_VIBRATION, policy.vibrationEnabled)
-            ?.putStringSet(KEY_EXCLUDED_NUMBERS, HashSet(policy.excludedNumbers))
             ?.apply()
     }
 }

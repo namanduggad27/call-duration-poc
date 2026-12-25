@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/cg_background"
+    android:orientation="vertical">
+
+    <!-- Top Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp">
+
+        <ImageButton
+            android:id="@+id/btnCallerHistBack"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Back"
+            android:src="@drawable/ic_arrow_back" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvCallerHistTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:text="Caller history"
+                android:textColor="@color/cg_text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvCallerHistSubtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="0 calls"
+                android:textColor="@color/cg_text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/btnCallerHistCall"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Call"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_call"
+            android:tint="@color/cg_primary" />
+
+        <ImageButton
+            android:id="@+id/btnCallerHistDetails"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Caller details"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_person"
+            android:tint="@color/cg_text_primary" />
+    </LinearLayout>
+
+    <!-- Optional Multi-Number Scope Filter -->
+    <HorizontalScrollView
+        android:id="@+id/scrollNumberFilter"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="16dp"
+        android:paddingBottom="6dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/layoutNumberFilterChips"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
+    <!-- Type Filter Chips -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="16dp"
+        android:paddingBottom="8dp"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnChFilterAll"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_button_primary"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:paddingHorizontal="14dp"
+                android:stateListAnimator="@null"
+                android:text="All"
+                android:textAllCaps="false"
+                android:textColor="@color/cg_on_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnChFilterIncoming"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_preset_chip"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:paddingHorizontal="14dp"
+                android:stateListAnimator="@null"
+                android:text="Incoming"
+                android:textAllCaps="false"
+                android:textColor="@color/cg_text_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnChFilterOutgoing"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_preset_chip"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:paddingHorizontal="14dp"
+                android:stateListAnimator="@null"
+                android:text="Outgoing"
+                android:textAllCaps="false"
+                android:textColor="@color/cg_text_primary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnChFilterMissed"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_preset_chip"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:paddingHorizontal="14dp"
+                android:stateListAnimator="@null"
+                android:text="Missed"
+                android:textAllCaps="false"
+                android:textColor="@color/cg_text_primary"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <TextView
+        android:id="@+id/tvCallerHistEmpty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:padding="24dp"
+        android:text="No calls with this caller."
+        android:textColor="@color/cg_text_secondary"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvCallerHistory"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:paddingBottom="16dp" />
+</LinearLayout>

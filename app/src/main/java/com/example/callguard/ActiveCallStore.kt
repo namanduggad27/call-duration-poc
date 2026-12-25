@@ -584,7 +584,8 @@ object ActiveCallStore {
         var stopVibe = false
         synchronized(stateLock) {
             for (entry in entries) {
-                val exempt = roleLost || CallPolicyRepository.isCallExempt(
+                val isConf = isConferenceCall(entry.call)
+                val exempt = isConf || roleLost || CallPolicyRepository.isCallExempt(
                     phoneNumber = entry.phoneNumber,
                     isEmergency = entry.isEmergency,
                     perCallProtectionDisabled = entry.perCallProtectionDisabled,
@@ -606,7 +607,7 @@ object ActiveCallStore {
                             entry.session.state
                         },
                     )
-                } else if (!entry.session.protectionEnabled && !entry.perCallProtectionDisabled && !entry.isEmergency) {
+                } else if (!entry.session.protectionEnabled && !entry.perCallProtectionDisabled && !entry.isEmergency && !isConf) {
                     // Protection re-enabled mid-call: start fresh window safely (never instant-disconnect).
                     val next = if (entry.state == Call.STATE_ACTIVE) {
                         now + (policy.maxDurationSeconds * 1000L)

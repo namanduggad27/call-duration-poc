@@ -8,8 +8,9 @@ enum class HistoryFilter {
 }
 
 /**
- * Consecutive group of calls with the same normalized phone number.
- * All original [CallRecord] items are preserved intact for expansion and call details.
+ * Consecutive group of calls with the same country-aware normalized caller identity.
+ * Private / withheld / unavailable callers are NEVER merged into the same group.
+ * [groupKey] is stable (derived from the represented call's callId) for RecyclerView safety.
  */
 data class CallHistoryGroup(
     val groupKey: String,
@@ -29,7 +30,7 @@ object CallHistoryGrouper {
         contactNameResolver: (String) -> String? = { null },
     ): List<CallRecord> {
         val trimmedQuery = query.trim().lowercase()
-        val queryDigits = PiiMasker.normalizeDigits(trimmedQuery)
+        val queryDigits = trimmedQuery.filter { it.isDigit() }
 
         return records.filter { record ->
             val matchesFilter = when (filter) {
@@ -46,48 +47,38 @@ object CallHistoryGrouper {
                 ?.lowercase()
                 ?.contains(trimmedQuery) == true
             val numberMatch = record.phoneNumber.lowercase().contains(trimmedQuery) ||
-                (queryDigits.isNotEmpty() && record.normalizedNumber.contains(queryDigits))
+                (queryDigits.isNotEmpty() && record.phoneNumber.filter { it.isDigit() }.contains(queryDigits))
             nameMatch || numberMatch
         }
     }
 
     /**
-     * Groups consecutive records from the same normalized number (or raw number if blank).
+     * Groups consecutive records from the same country-aware normalized phone number.
+     * Private / withheld / unavailable numbers always remain standalone entries.
      * Expects [records] sorted newest-first. Preserves every original record.
      */
-    fun groupConsecutive(records: List<CallRecord>): List<CallHistoryGroup> {
+    fun groupConsecutive(
+        records: List<CallRecord>,
+        matcher: (String, String) -> Boolean = { a, b -> PhoneNumberNormalizer.matches(a, b) },
+    ): List<CallHistoryGroup> {
         if (records.isEmpty()) return emptyList()
         val groups = mutableListOf<CallHistoryGroup>()
-        var currentKey = groupingIdentity(records.first())
         var bucket = mutableListOf(records.first())
-        var groupIndex = 0
 
         for (i in 1 until records.size) {
-            val rec = records[i]
-            val key = groupingIdentity(rec)
-            if (sameGroupIdentity(currentKey, key)) {
-                bucket.add(rec)
+            val prev = bucket.last()
+            val curr = records[i]
+            val canGroup = !PhoneNumberNormalizer.isPrivateOrUnavailable(prev.phoneNumber) &&
+                !PhoneNumberNormalizer.isPrivateOrUnavailable(curr.phoneNumber) &&
+                matcher(prev.phoneNumber, curr.phoneNumber)
+            if (canGroup) {
+                bucket.add(curr)
             } else {
-                groups.add(CallHistoryGroup(groupKey = "${groupIndex++}_$currentKey", records = bucket))
-                currentKey = key
-                bucket = mutableListOf(rec)
+                groups.add(CallHistoryGroup(groupKey = bucket.first().callId, records = bucket))
+                bucket = mutableListOf(curr)
             }
         }
-        groups.add(CallHistoryGroup(groupKey = "${groupIndex}_$currentKey", records = bucket))
+        groups.add(CallHistoryGroup(groupKey = bucket.first().callId, records = bucket))
         return groups
-    }
-
-    private fun groupingIdentity(record: CallRecord): String {
-        val norm = record.normalizedNumber.ifBlank { PiiMasker.normalizeDigits(record.phoneNumber) }
-        return if (norm.isNotEmpty()) norm else record.phoneNumber
-    }
-
-    private fun sameGroupIdentity(a: String, b: String): Boolean {
-        if (a == b) return true
-        return if (a.length >= 10 && b.length >= 10 && a.all { it.isDigit() } && b.all { it.isDigit() }) {
-            a.takeLast(10) == b.takeLast(10)
-        } else {
-            false
-        }
     }
 }

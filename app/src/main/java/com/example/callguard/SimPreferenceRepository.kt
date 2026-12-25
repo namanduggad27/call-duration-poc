@@ -115,31 +115,23 @@ object SimPreferenceRepository {
     }
 
     fun getRememberedIdentity(phoneNumber: String?): AccountIdentity? {
-        val key = PiiMasker.normalizeDigits(phoneNumber)
-        if (key.isEmpty()) return null
+        val key = PhoneNumberNormalizer.normalize(phoneNumber) ?: return null
         val map = loadContactMap()
-        // Match exact normalized digits or last 10 digits for country-code tolerance.
         val exact = map[key]
         if (exact != null) return AccountIdentity.deserialize(exact)
-        if (key.length >= 10) {
-            val tail = key.takeLast(10)
-            val match = map.entries.firstOrNull { (k, _) -> k.length >= 10 && k.takeLast(10) == tail }
-            if (match != null) return AccountIdentity.deserialize(match.value)
-        }
-        return null
+        val match = map.entries.firstOrNull { (k, _) -> PhoneNumberNormalizer.matches(k, key) }
+        return match?.value?.let { AccountIdentity.deserialize(it) }
     }
 
     fun rememberSimForContact(phoneNumber: String?, handle: PhoneAccountHandle) {
-        val key = PiiMasker.normalizeDigits(phoneNumber)
-        if (key.isEmpty()) return
+        val key = PhoneNumberNormalizer.normalize(phoneNumber) ?: return
         val map = loadContactMap().toMutableMap()
         map[key] = AccountIdentity.fromHandle(handle).serialize()
         saveContactMap(map)
     }
 
     fun clearRememberedSim(phoneNumber: String?) {
-        val key = PiiMasker.normalizeDigits(phoneNumber)
-        if (key.isEmpty()) return
+        val key = PhoneNumberNormalizer.normalize(phoneNumber) ?: return
         val map = loadContactMap().toMutableMap()
         map.remove(key)
         saveContactMap(map)

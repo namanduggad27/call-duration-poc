@@ -619,7 +619,7 @@
             android:layout_marginHorizontal="16dp"
             android:background="@color/cg_border" />
 
-        <!-- Section 4: Excluded Contacts -->
+        <!-- Section 4: Opt-In Automatic Call Ending List -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -632,7 +632,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
-                android:text="Excluded Numbers"
+                android:text="Automatic Call Ending List"
                 android:textColor="@color/cg_text_primary"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -641,62 +641,33 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Calls with these numbers will never be auto-disconnected."
+                android:text="Calls are monitored only for contacts and numbers explicitly added here."
                 android:textColor="@color/cg_text_secondary"
                 android:textSize="13sp" />
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <EditText
-                    android:id="@+id/etExcludeNumber"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_input_field"
-                    android:hint="Enter phone number"
-                    android:importantForAutofill="no"
-                    android:inputType="phone"
-                    android:paddingHorizontal="12dp"
-                    android:textColor="@color/cg_text_primary"
-                    android:textColorHint="@color/cg_text_secondary"
-                    android:textSize="14sp" />
-
-                <Button
-                    android:id="@+id/btnAddExcluded"
-                    android:layout_width="wrap_content"
-                    android:layout_height="44dp"
-                    android:layout_marginStart="8dp"
-                    android:background="@drawable/bg_preset_chip"
-                    android:fontFamily="sans-serif-medium"
-                    android:paddingHorizontal="16dp"
-                    android:stateListAnimator="@null"
-                    android:text="Add"
-                    android:textAllCaps="false"
-                    android:textColor="@color/cg_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/layoutExcludedList"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="vertical" />
-
             <TextView
-                android:id="@+id/tvNoExcluded"
+                android:id="@+id/tvAutoEndSummaryCount"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="No excluded numbers yet."
-                android:textColor="@color/cg_text_secondary"
-                android:textSize="12sp" />
+                android:layout_marginTop="8dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="0 numbers selected"
+                android:textColor="@color/cg_primary"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnManageAutoEndList"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_preset_chip"
+                android:fontFamily="sans-serif-medium"
+                android:stateListAnimator="@null"
+                android:text="Manage contacts &amp; numbers"
+                android:textAllCaps="false"
+                android:textColor="@color/cg_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <!-- Save CallGuard Policy Button -->

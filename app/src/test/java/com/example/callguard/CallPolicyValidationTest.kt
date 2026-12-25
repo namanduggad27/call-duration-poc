@@ -42,25 +42,69 @@ class CallPolicyValidationTest {
     }
 
     @Test
-    fun exemptionRulesRespectEmergencyGlobalTogglePerCallAndExclusions() {
-        val base = CallPolicy(protectionEnabled = true, excludedNumbers = setOf("9876543210"))
+    fun optInMonitoringOnlyProtectsExplicitlyEnabledNumbers() {
+        val policy = CallPolicy(protectionEnabled = true)
+        val enabled = setOf("+919876543210")
 
-        // Emergency ALWAYS exempt even when protection is ON.
-        assertTrue(CallPolicyRepository.isCallExempt("911", isEmergency = true, perCallProtectionDisabled = false, policy = base))
-        // Global toggle OFF exempts all.
+        // Unselected number -> EXEMPT (not monitored!)
         assertTrue(
             CallPolicyRepository.isCallExempt(
-                "5551234567",
+                phoneNumber = "+911111122222",
                 isEmergency = false,
                 perCallProtectionDisabled = false,
-                policy = base.copy(protectionEnabled = false),
+                policy = policy,
+                enabledNumbers = enabled,
             ),
         )
-        // Per-call pause exempts that call.
-        assertTrue(CallPolicyRepository.isCallExempt("5551234567", isEmergency = false, perCallProtectionDisabled = true, policy = base))
-        // Country-code formatted excluded number still matches.
-        assertTrue(CallPolicyRepository.isCallExempt("+91 98765 43210", isEmergency = false, perCallProtectionDisabled = false, policy = base))
-        // Normal protected call is NOT exempt.
-        assertFalse(CallPolicyRepository.isCallExempt("+91 11111 22222", isEmergency = false, perCallProtectionDisabled = false, policy = base))
+        // Explicitly enabled number -> NOT exempt (monitored!)
+        assertFalse(
+            CallPolicyRepository.isCallExempt(
+                phoneNumber = "+919876543210",
+                isEmergency = false,
+                perCallProtectionDisabled = false,
+                policy = policy,
+                enabledNumbers = enabled,
+            ),
+        )
+        // Emergency call -> ALWAYS exempt even if present in set
+        assertTrue(
+            CallPolicyRepository.isCallExempt(
+                phoneNumber = "+919876543210",
+                isEmergency = true,
+                perCallProtectionDisabled = false,
+                policy = policy,
+                enabledNumbers = enabled,
+            ),
+        )
+        // Master switch OFF -> exempt
+        assertTrue(
+            CallPolicyRepository.isCallExempt(
+                phoneNumber = "+919876543210",
+                isEmergency = false,
+                perCallProtectionDisabled = false,
+                policy = policy.copy(protectionEnabled = false),
+                enabledNumbers = enabled,
+            ),
+        )
+        // Per-call pause -> exempt
+        assertTrue(
+            CallPolicyRepository.isCallExempt(
+                phoneNumber = "+919876543210",
+                isEmergency = false,
+                perCallProtectionDisabled = true,
+                policy = policy,
+                enabledNumbers = enabled,
+            ),
+        )
+        // Private / withheld number -> ALWAYS exempt
+        assertTrue(
+            CallPolicyRepository.isCallExempt(
+                phoneNumber = "Private number",
+                isEmergency = false,
+                perCallProtectionDisabled = false,
+                policy = policy,
+                enabledNumbers = enabled,
+            ),
+        )
     }
 }

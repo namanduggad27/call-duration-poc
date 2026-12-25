@@ -76,11 +76,21 @@
             android:exported="false"
             android:label="Settings" />
 
-        <!-- Contact Details & Editor -->
+        <!-- Unified Caller / Contact Details, Caller History, Auto-End List & Editor -->
         <activity
-            android:name=".ContactDetailActivity"
+            android:name=".CallerDetailActivity"
             android:exported="false"
-            android:label="Contact Details" />
+            android:label="Caller Details" />
+
+        <activity
+            android:name=".CallerHistoryActivity"
+            android:exported="false"
+            android:label="Caller History" />
+
+        <activity
+            android:name=".AutoEndContactsActivity"
+            android:exported="false"
+            android:label="Automatic Call Ending" />
 
         <activity
             android:name=".ContactEditorActivity"

@@ -28,13 +28,23 @@ class Phase2CHistoryTest {
 
     @Test
     fun groupsOnlyConsecutiveCallsFromSameNumberPreservingAllRecords() {
+        val fakeE164: (String, String) -> String? = { raw, _ ->
+            val d = raw.filter { it.isDigit() }
+            when {
+                raw.trim().startsWith("+") && d.length >= 10 -> "+$d"
+                d.length == 10 -> "+91$d"
+                else -> null
+            }
+        }
         val list = listOf(
             rec("1", "+91 98765 43210", CallType.MISSED, 300_000L),
             rec("2", "9876543210", CallType.INCOMING, 250_000L),
             rec("3", "5551112222", CallType.OUTGOING, 200_000L),
             rec("4", "9876543210", CallType.OUTGOING, 150_000L),
         )
-        val grouped = CallHistoryGrouper.groupConsecutive(list)
+        val grouped = CallHistoryGrouper.groupConsecutive(list) { a, b ->
+            PhoneNumberNormalizer.matches(a, b, "IN", fakeE164)
+        }
         assertEquals(3, grouped.size)
         assertTrue(grouped[0].isGroup)
         assertEquals(2, grouped[0].count)

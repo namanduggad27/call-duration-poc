@@ -15,9 +15,11 @@ class CallGuardApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        PhoneNumberNormalizer.init(this)
         AppPreferences.init(this)
         AppPreferences.applySavedTheme()
         CallPolicyRepository.init(this)
+        AutoEndContactRepository.init(this)
         SimPreferenceRepository.init(this)
         CallHistoryRepository.init(this)
         CallVibrator.init(this)

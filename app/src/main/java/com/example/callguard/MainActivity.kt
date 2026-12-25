@@ -425,20 +425,16 @@ class MainActivity : AppCompatActivity() {
 
         historyAdapter = CallHistoryAdapter(
             onCallClick = { phoneNumber -> openQuickCall(phoneNumber) },
-            onRecordDetails = { record ->
-                CallDetailsDialog.show(
-                    context = this,
-                    record = record,
-                    onCallClick = { num -> openQuickCall(num) },
-                    onDeleteRecord = { rec -> CallHistoryRepository.deleteRecord(rec) },
-                )
-            },
+            onAvatarClick = { record -> openCallerDetailsFromCall(record) },
+            onHistoryClick = { record -> openCallerHistoryForRecord(record) },
+            onMessageClick = { phoneNumber -> CallActionHelpers.openSms(this, phoneNumber) },
             onRecordLongPress = { record ->
-                CallDetailsDialog.showLongPressMenu(
+                CallActionHelpers.showLongPressMenu(
                     context = this,
                     record = record,
                     onCallClick = { num -> openQuickCall(num) },
-                    onDeleteRecord = { rec -> CallHistoryRepository.deleteRecord(rec) },
+                    onOpenDetails = { rec -> openCallerDetailsFromCall(rec) },
+                    onOpenHistory = { rec -> openCallerHistoryForRecord(rec) },
                 )
             },
         )
@@ -450,11 +446,13 @@ class MainActivity : AppCompatActivity() {
         btnFilterOutgoing.setOnClickListener { setHistoryFilter(HistoryFilter.OUTGOING) }
         btnFilterMissed.setOnClickListener { setHistoryFilter(HistoryFilter.MISSED) }
 
-        // Contacts Tab setup
+        // Contacts Tab setup -> opens unified CallerDetailActivity
         contactsAdapter = ContactsAdapter(
             onContactOpen = { item ->
-                val intent = Intent(this, ContactDetailActivity::class.java).apply {
-                    putExtra(ContactDetailActivity.EXTRA_CONTACT_ID, item.id)
+                val intent = Intent(this, CallerDetailActivity::class.java).apply {
+                    item.lookupKey?.let { putExtra(CallerDetailActivity.EXTRA_CONTACT_LOOKUP_KEY, it) }
+                    putExtra(CallerDetailActivity.EXTRA_CONTACT_ID, item.id)
+                    putExtra(CallerDetailActivity.EXTRA_PHONE_NUMBER, item.phoneNumber)
                 }
                 startActivity(intent)
             },
@@ -557,6 +555,23 @@ class MainActivity : AppCompatActivity() {
             }
             layoutT9Matches.addView(chip)
         }
+    }
+
+    private fun openCallerDetailsFromCall(record: CallRecord) {
+        val intent = Intent(this, CallerDetailActivity::class.java).apply {
+            putExtra(CallerDetailActivity.EXTRA_PHONE_NUMBER, record.phoneNumber)
+            putExtra(CallerDetailActivity.EXTRA_CALL_ID, record.callId)
+        }
+        startActivity(intent)
+    }
+
+    private fun openCallerHistoryForRecord(record: CallRecord) {
+        val contactName = ContactHelper.getCachedContact(record.phoneNumber)?.name
+        val intent = Intent(this, CallerHistoryActivity::class.java).apply {
+            putExtra(CallerHistoryActivity.EXTRA_PHONE_NUMBER, record.phoneNumber)
+            contactName?.let { putExtra(CallerHistoryActivity.EXTRA_DISPLAY_NAME, it) }
+        }
+        startActivity(intent)
     }
 
     private fun setHistoryFilter(filter: HistoryFilter) {
@@ -866,7 +881,8 @@ class MainActivity : AppCompatActivity() {
             appendLine("Full-Screen Alerts: $fsiStatus")
             appendLine("Global Protection: ${if (policy.protectionEnabled) "ON" else "OFF"}")
             appendLine("SIM Default Mode: ${SimPreferenceRepository.getDefaultMode()}")
-            appendLine("Policy: Limit=${policy.maxDurationSeconds}s | Snooze=${policy.snoozeDurationSeconds}s | Window=${policy.confirmationWindowSeconds}s | Vibrate=${policy.vibrationEnabled} | ExcludedCount=${policy.excludedNumbers.size}")
+            appendLine("Auto-End Enabled Numbers: ${AutoEndContactRepository.enabledNumbersFlow.value.size}")
+            appendLine("Policy: Limit=${policy.maxDurationSeconds}s | Snooze=${policy.snoozeDurationSeconds}s | Window=${policy.confirmationWindowSeconds}s | Vibrate=${policy.vibrationEnabled}")
             appendLine("--- Recent Logs ---")
             append(CallStateLogger.lines.value.takeLast(25).joinToString("\n"))
         }

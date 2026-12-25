@@ -269,11 +269,30 @@ object CallHistoryRepository {
         startB: Long,
         typeB: CallType,
         windowMs: Long = DEDUP_WINDOW_MS,
+        matcher: (String, String) -> Boolean = { a, b -> PhoneNumberNormalizer.matches(a, b) },
     ): Boolean {
         if (kotlin.math.abs(startA - startB) > windowMs) return false
-        val sameNumber = numA == numB || PiiMasker.numbersMatch(numA, numB)
+        if (PhoneNumberNormalizer.isPrivateOrUnavailable(numA) ||
+            PhoneNumberNormalizer.isPrivateOrUnavailable(numB)
+        ) {
+            return false
+        }
+        val sameNumber = numA == numB || matcher(numA, numB)
         if (!sameNumber) return false
         return typeA == typeB
+    }
+
+    /** Returns all local records matching any of the provided phone numbers (country-aware). */
+    fun filterRecordsForNumbers(
+        allRecords: List<CallRecord>,
+        numbers: Collection<String>,
+    ): List<CallRecord> {
+        val dialable = numbers.filterNot { PhoneNumberNormalizer.isPrivateOrUnavailable(it) }
+        if (dialable.isEmpty()) return emptyList()
+        return allRecords.filter { rec ->
+            !PhoneNumberNormalizer.isPrivateOrUnavailable(rec.phoneNumber) &&
+                dialable.any { target -> PhoneNumberNormalizer.matches(rec.phoneNumber, target) }
+        }
     }
 
     fun buildSuppressionKeys(record: CallRecord): Set<String> = buildSet {

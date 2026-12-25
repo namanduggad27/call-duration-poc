@@ -2,30 +2,60 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="?attr/selectableItemBackground"
     android:orientation="vertical">
 
+    <!-- Main Row -->
     <LinearLayout
+        android:id="@+id/rowCallLogMain"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="12dp">
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="8dp">
 
-        <!-- Direction Arrow Icon (green incoming, blue outgoing, red missed/rejected) -->
-        <ImageView
-            android:id="@+id/ivDirection"
-            android:layout_width="22dp"
-            android:layout_height="22dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_call_outgoing" />
+        <!-- Tappable Caller Avatar / Logo (42dp visual inside 48dp touch target) -->
+        <FrameLayout
+            android:id="@+id/containerCallerAvatar"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="View caller details"
+            android:focusable="true">
 
-        <!-- Name, Count, Number, Timestamp & Auto-ended Badge -->
+            <ImageView
+                android:id="@+id/ivCallerLogAvatar"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_favorite_avatar"
+                android:clipToOutline="true"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvCallerLogInitials"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_favorite_avatar"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:textColor="@color/cg_primary"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+        </FrameLayout>
+
+        <!-- Caller Name, Count, Direction + Timestamp, Auto-ended Badge -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -66,7 +96,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="+1 234 567 8900"
+                android:text="+91 98••• ••201"
                 android:textColor="@color/cg_text_secondary"
                 android:textSize="13sp" />
 
@@ -77,6 +107,14 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
+                <ImageView
+                    android:id="@+id/ivDirection"
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_marginEnd="4dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_call_outgoing" />
+
                 <TextView
                     android:id="@+id/tvTimestamp"
                     android:layout_width="wrap_content"
@@ -86,10 +124,19 @@
                     android:textSize="12sp" />
 
                 <TextView
+                    android:id="@+id/tvDuration"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="• 00:11"
+                    android:textColor="@color/cg_text_secondary"
+                    android:textSize="12sp" />
+
+                <TextView
                     android:id="@+id/tvAutoEndedBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
+                    android:layout_marginStart="6dp"
                     android:background="@drawable/bg_chip"
                     android:fontFamily="sans-serif-medium"
                     android:paddingHorizontal="6dp"
@@ -101,27 +148,71 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Duration -->
-        <TextView
-            android:id="@+id/tvDuration"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:text="00:11"
-            android:textColor="@color/cg_text_secondary"
-            android:textSize="12sp" />
-
-        <!-- Call Back Icon Button (opens Quick Call Window) -->
+        <!-- Call Back Icon Button (48dp touch target, opens Quick Call Window) -->
         <ImageButton
             android:id="@+id/btnCallBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Call Back"
-            android:padding="9dp"
+            android:padding="13dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_call"
             android:tint="@color/cg_primary" />
+    </LinearLayout>
+
+    <!-- Inline Expandable Dropdown Actions (History · Message · Details) -->
+    <LinearLayout
+        android:id="@+id/layoutExpandedActions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/cg_surface"
+        android:baselineAligned="false"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="4dp"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/btnDropdownHistory"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:fontFamily="sans-serif-medium"
+            android:stateListAnimator="@null"
+            android:text="History"
+            android:textAllCaps="false"
+            android:textColor="@color/cg_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnDropdownMessage"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:fontFamily="sans-serif-medium"
+            android:stateListAnimator="@null"
+            android:text="Message"
+            android:textAllCaps="false"
+            android:textColor="@color/cg_text_primary"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnDropdownDetails"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:fontFamily="sans-serif-medium"
+            android:stateListAnimator="@null"
+            android:text="Details"
+            android:textAllCaps="false"
+            android:textColor="@color/cg_text_primary"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <!-- Hairline Divider -->

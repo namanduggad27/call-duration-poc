@@ -8,14 +8,12 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.Gravity
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
-import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -23,6 +21,10 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 
 /**
  * Settings screen (Phase 2E):
@@ -53,10 +55,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var swVibration: SwitchCompat
 
-    private lateinit var etExcludeNumber: EditText
-    private lateinit var btnAddExcluded: Button
-    private lateinit var layoutExcludedList: LinearLayout
-    private lateinit var tvNoExcluded: TextView
+    private lateinit var tvAutoEndSummaryCount: TextView
+    private lateinit var btnManageAutoEndList: Button
 
     private lateinit var btnSave: Button
 
@@ -101,6 +101,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         AppPreferences.init(this)
         CallPolicyRepository.init(this)
+        AutoEndContactRepository.init(this)
         SimPreferenceRepository.init(this)
         setContentView(R.layout.activity_settings)
 
@@ -109,6 +110,18 @@ class SettingsActivity : AppCompatActivity() {
         populateCurrentValues()
         setupListeners()
         validateAll()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                AutoEndContactRepository.enabledNumbersFlow.collect { nums ->
+                    tvAutoEndSummaryCount.text = when (nums.size) {
+                        0 -> "No numbers selected yet"
+                        1 -> "1 number enabled"
+                        else -> "${nums.size} numbers enabled"
+                    }
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -139,10 +152,8 @@ class SettingsActivity : AppCompatActivity() {
 
         swVibration = findViewById(R.id.swVibration)
 
-        etExcludeNumber = findViewById(R.id.etExcludeNumber)
-        btnAddExcluded = findViewById(R.id.btnAddExcluded)
-        layoutExcludedList = findViewById(R.id.layoutExcludedList)
-        tvNoExcluded = findViewById(R.id.tvNoExcluded)
+        tvAutoEndSummaryCount = findViewById(R.id.tvAutoEndSummaryCount)
+        btnManageAutoEndList = findViewById(R.id.btnManageAutoEndList)
 
         btnSave = findViewById(R.id.btnSave)
 
@@ -220,7 +231,6 @@ class SettingsActivity : AppCompatActivity() {
         selectedWindowSeconds = policy.confirmationWindowSeconds
         updateWindowButtons(selectedWindowSeconds)
         swVibration.isChecked = policy.vibrationEnabled
-        renderExcludedNumbers(policy.excludedNumbers)
         refreshFullScreenButton()
         refreshThemeButtons()
         refreshLaunchScreenButtons()
@@ -276,9 +286,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun updateProtectionSubtitle(enabled: Boolean) {
         tvProtectionSubtitle.text = if (enabled) {
-            "Automatic call duration checks and auto-disconnect are ON"
+            "Monitor calls with selected contacts in Automatic Call Ending List"
         } else {
-            "Protection is OFF — no calls will be monitored or auto-disconnected"
+            "Master switch is OFF — selected contacts are preserved but paused"
         }
     }
 
@@ -342,15 +352,8 @@ class SettingsActivity : AppCompatActivity() {
         btnWindow45s.setOnClickListener { updateWindowButtons(45L) }
         btnWindow60s.setOnClickListener { updateWindowButtons(60L) }
 
-        btnAddExcluded.setOnClickListener {
-            val raw = etExcludeNumber.text.toString().trim()
-            if (CallPolicyRepository.addExcludedNumber(raw)) {
-                etExcludeNumber.setText("")
-                renderExcludedNumbers(CallPolicyRepository.getPolicy().excludedNumbers)
-                Toast.makeText(this, "Number added to exclusions", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "Enter a valid phone number", Toast.LENGTH_SHORT).show()
-            }
+        btnManageAutoEndList.setOnClickListener {
+            startActivity(Intent(this, AutoEndContactsActivity::class.java))
         }
 
         btnSave.setOnClickListener { saveSettings() }
@@ -428,50 +431,6 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
-        }
-    }
-
-    private fun renderExcludedNumbers(numbers: Set<String>) {
-        layoutExcludedList.removeAllViews()
-        if (numbers.isEmpty()) {
-            tvNoExcluded.visibility = View.VISIBLE
-            return
-        }
-        tvNoExcluded.visibility = View.GONE
-        val padH = (12 * resources.displayMetrics.density).toInt()
-        val padV = (8 * resources.displayMetrics.density).toInt()
-        val marginB = (6 * resources.displayMetrics.density).toInt()
-
-        for (num in numbers.sorted()) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_input_field)
-                setPadding(padH, padV, padH, padV)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = marginB }
-            }
-            val tv = TextView(this).apply {
-                text = PiiMasker.maskPhoneNumber(num)
-                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.cg_text_primary))
-                textSize = 14f
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val removeBtn = TextView(this).apply {
-                text = "Remove"
-                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.cg_missed_call))
-                textSize = 13f
-                setPadding(padH, 0, 0, 0)
-                setOnClickListener {
-                    CallPolicyRepository.removeExcludedNumber(num)
-                    renderExcludedNumbers(CallPolicyRepository.getPolicy().excludedNumbers)
-                }
-            }
-            row.addView(tv)
-            row.addView(removeBtn)
-            layoutExcludedList.addView(row)
         }
     }
 
